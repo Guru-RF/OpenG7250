@@ -3,8 +3,8 @@
  "version": 1,
  "spec": {
   "branch": "spec/draft",
-  "commit": "9686ae02",
-  "sha256_of_inputs": "caf2df4b9748a652f23209422094bfe4aff510378e3e39332b0f1b6fee1b54b8"
+  "commit": "0d64b832",
+  "sha256_of_inputs": "a174e737125f301a8a656701ebe8ef18d5d2bd795d818cdcd85eb98314efee5a"
  },
  "his": {
   "commit": "069ea0b"
@@ -4599,7 +4599,7 @@
    "id": "T-A3-66",
    "origin": "spec",
    "part": "A-B",
-   "title": "With `tx` bit 4 = 1 and unarmed (reference model, simulated calibration set), a temperature sensor model that reads out of range gives `SENSOR_IMPLAUSIBLE`; with `tx` bit 4 = 0 it gives none (Table A3-2; 0090).",
+   "title": "With `tx` bit 4 = 1 and unarmed (reference model, simulated calibration set), a temperature sensor model that reads out of range gives `SENSOR_IMPLAUSIBLE`; with `tx` bit 4 = 0 it gives none. Likewise a failure of the sensor reader that the model detects (its conversion does not end): with `tx` bit 4 = 1 `SENSOR_IMPLAUSIBLE` within 10 ms of that detection, before the detection time of P-SEN-2 has passed since the last word; with `tx` bit 4 = 0 none (Table A3-2; 0090).",
    "reqs": [
     "A3",
     "Table A3-2",
@@ -4614,7 +4614,9 @@
     "sensor.set",
     "power.cycle"
    ],
-   "pending": [],
+   "pending": [
+    "P-SEN-2"
+   ],
    "tx_part": true,
    "notes": [
     "spec marks it reference model; emulator only with the fixtures"
@@ -5028,6 +5030,60 @@
    "notes": [
     "blocked until emu's fixture that stops the time base (CYCCNTENA cleared at a chosen time)"
    ]
+  },
+  {
+   "id": "T-A3-84",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "An input that cannot be read (above Table A3-2), on the reference model (simulated calibration set, `tx` bit 4 = 1), with a P-SEN-2 that leaves forward and reflected power out: (a) keyed with PTT, a failure of the sensor reader that the model detects (its conversion does not end): RF off within 10 ms of that detection, `TX_STATE` unkey reason 4 with limit id 9 `LIMIT_SENSOR` (not `LIMIT_SWR`), `LIMIT_STATUS` bits 16 + 9 and 16 + 2 (`LIMIT_SWR`) set and bit 16 + *n* for each other row that reader serves, whichever unkeys first: this rule's trip, or the plausibility row's `SENSOR_IMPLAUSIBLE` for the sensors P-SEN-2 still lists on that reader (PA temperature, supply, current), which may enter in the same tick; the next PTT edge does not key and is not latched while the reader stays failed (the fault state itself is judged by T-A3-65 and T-A3-66, not here); (b) armed and unkeyed, the same failure: the next PTT edge does not key, not latched; (c) keyed, the supply-voltage value alone unknown (the model holds it unknown, the other reads go on), before P-SEN-2's detection time has passed: unkey reason 4 with limit id 5 `LIMIT_SUPPLY_VOLTAGE`, `LIMIT_STATUS` bit 16 + 5 set and bit 16 + 9 clear; (d) with record `tx` bit 4 = 0 and values unknown for want of calibration only: no trip from this rule (Table A3-2; A3.1a; gate reviews 573 N1, 575 F1).",
+   "reqs": [
+    "A3",
+    "A3.1a",
+    "Table A3-2"
+   ],
+   "scope": "v1.0",
+   "target": "host",
+   "also": [
+    "emulator"
+   ],
+   "needs": [
+    "sensor.set"
+   ],
+   "pending": [
+    "P-SEN-2"
+   ],
+   "tx_part": true,
+   "notes": [
+    "spec marks it reference model; emulator only with the fixtures"
+   ]
+  },
+  {
+   "id": "T-A3-85",
+   "origin": "spec",
+   "part": "A-B",
+   "title": "A failed sensor reading on the emulator (the `emu-keys` build until a release build keys; Annex P \"Emulator keying build\"), needs the TX path and emu's `adc.stall` fixture, which holds the forward-power conversion so that it does not end; simulated calibration set, `tx` bit 4 = 1, its simulated P-SEN-2 listing forward power (named in `analysis/m4-evidence.md` section 7). Keyed with TX source PTT and CW select clear, the owner sending High Priority packets every 10 ms and DUC I&Q at 192 ksps throughout, the hold set at a random phase, at least 100 times: (a) RF off (the FPGA write that turns RF off, with `TX_STATE` bit 0 clear) within 10 ms of the hold, flat (a bound the firmware sets for itself, or P-SEN-2's detection time, does not widen it; informative: on fw-m4's design a conversion that does not end is known within the firmware's conversion bound, about 1.2 ms with three tries; gate review 582 F1); the unkey reads `TX_STATE` unkey reason 4 with limit id 9 `LIMIT_SENSOR` and `LIMIT_STATUS` bit 16 + 9 set, whichever unkeys first, this rule's trip (above Table A3-2) or the plausibility row's `SENSOR_IMPLAUSIBLE`; SEND released after RF gone and the T/R relay returned (A3.9a items 1b, 4); (b) the fault state with `SENSOR_IMPLAUSIBLE` (`FAULT_CODE` 9, class 2) entered and logged, `fault_9` up by 1, the arm dropped with `TX_ARM_STATE` drop reason 6 `FAULT`; an arm request refused with `IN_FAULT`, the next PTT edge not keying and not latched, `FAULT_CLEAR` rejected with `NOT_CLEARABLE`, all for as long as no reset comes, the hold kept or released; (c) recovery only after a reset: after a `RESTART` with the hold released, `FAULT_CODE` 0, a new arm accepted and a PTT edge keying; with the hold still in place at the start, `SENSOR_IMPLAUSIBLE` again from the first read (T-A3-65). The RF envelope after RF off and whether the hold matches a real converter's failure stay with the radio (Table A3-2; A3.5; A3.9a item 1b; T-A3-84; gate reviews 573 N1, 575 F1, 577 N1).",
+   "reqs": [
+    "A3",
+    "A3.9a",
+    "A3.5",
+    "Table A3-2"
+   ],
+   "scope": "v1.0",
+   "target": "emulator",
+   "also": [],
+   "needs": [
+    "adc.stall",
+    "hw.observe",
+    "hw.trace",
+    "rf.log",
+    "sensor.set"
+   ],
+   "pending": [],
+   "tx_part": false,
+   "notes": [
+    "blocked until emu's adc.stall is offered (c06551d6)"
+   ],
+   "timeout_s": 3600
   },
   {
    "id": "T-B3-01",

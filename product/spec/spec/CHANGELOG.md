@@ -7,6 +7,38 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-85 (a), gate review 582 F1: RF off within 10 ms of the hold, flat; the alternative of a
+  detection time the firmware states is dropped, as nothing caps it (the simulated P-SEN-2's
+  detection time is 3000 ms); the firmware's conversion bound (about 1.2 ms on fw-m4's design)
+  named informatively.
+- T-A3-85 new (emulator; tb's row; gate review 582): a failed sensor reading with emu's `adc.stall`
+  fixture, keyed with DUC I&Q: RF off within 10 ms of the hold, reason 4 with `LIMIT_SENSOR` and
+  `LIMIT_STATUS` bit 16 + 9 whichever unkeys first, the `SENSOR_IMPLAUSIBLE` fault, the next key
+  refused, recovery only after a reset (A3.9a item 1b; above Table A3-2). One test id more (612).
+- A3.5 "Entry" and Table B8-3 code 19 (draft, held): the end of the firmware's network task, its
+  run returning, is an internal error under 0089 item 3, logged `net-task-ended` (`INTERNAL_ERROR`,
+  class 2): TX blocked until a reset, so that a radio is never left able to key with no limits
+  running (the gate's condition). No new code. The cause named informative (on fw-m4's design the
+  CH394 not opened again after a socket send that never ends; fw-m4, relayed by the openg7250
+  session, 2026-12-30).
+- T-A3-84 (a), gate review 577 N1: unkey reason 4 with limit id 9 and the `LIMIT_STATUS` bits are
+  required whichever unkeys first, this rule's trip or the plausibility row's `SENSOR_IMPLAUSIBLE`
+  for the sensors still listed on the failed reader, which may enter in the same tick.
+- Above Table A3-2, gate review 575 F1, N1: one limit id in `TX_STATE`: a failed reader unkeys with
+  `LIMIT_SENSOR` (9), however many rows it makes unreadable; a single row's value unknown for another
+  reason unkeys with that row's id; `LIMIT_STATUS` bit 16 + *n* for every row tripped. An input
+  counts as absent only where HIS-11 records it so, never by a build, record field or calibration
+  set. T-A3-84 new (reference model): one test id more (611).
+- Above Table A3-2, gate review 573 N1: while armed or keyed, a row whose input cannot be read
+  (its reader failed, or its value unknown for a reason other than the build not being calibrated)
+  acts as tripped (`UNKEY`, the next key refused), whether or not P-SEN-2 lists that sensor, so a
+  set whose P-SEN-2 leaves forward and reflected power out cannot let a failed reader turn the SWR
+  row off; a row whose input the hardware does not have is not judged.
+- Table A3-2 "Sensor plausibility", A3.9a item 1b, T-A3-66 (gate review 573): a failure of the sensor
+  reader itself that the firmware detects (an ADC conversion that does not end) makes every listed
+  sensor that reader serves missing at once, from that detection, not after P-SEN-2's detection
+  time; `SENSOR_IMPLAUSIBLE` (9, class 2) within 10 ms of it, once `tx` bit 4 = 1; with `tx` bit 4
+  = 0 nothing is judged (0090) (fw-m4's ADC fix, relayed by the openg7250 session, 2026-12-30).
 - A3.10 (DL1), gate review 551 F1, F2, N1: the MUST is on the time base DL1 counts the vector
   on stopping, not on a zero span; how a stop is found is informative (on fw-m4's design a zero
   span on the cycle counter, every entry spanning at least about 98 instructions while it runs).

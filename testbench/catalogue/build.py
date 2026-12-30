@@ -352,6 +352,10 @@ OVERRIDES: dict[str, dict] = {
     # T-A3-83 (A3.10 time base stops, spec 9686ae02) is an emulator row by its text (a fixture stopping the time base)
     "T-A3-83": {"target": "emulator", "also": [], "tx_part": False, "pending": [], "needs": ["console.log"],
                 "notes": ["blocked until emu's fixture that stops the time base (CYCCNTENA cleared at a chosen time)"]},
+    # T-A3-85 (a failed sensor reading, spec c40467b8): emu's adc.stall, keyed on emu-keys
+    "T-A3-85": {"target": "emulator", "also": [], "tx_part": False, "pending": [],
+                "needs": ["adc.stall", "hw.observe", "hw.trace", "rf.log", "sensor.set"],
+                "notes": ["blocked until emu's adc.stall is offered (c06551d6)"]},
     "T-A3-81": {"target": "emulator", "also": [], "tx_part": False, "pending": [],
                 "needs": ["hw.observe", "hw.trace", "sensor.set", "time.wait"],
                 "notes": ["the emu-keys build; sensor.set with follow_drive for (b) and (c), net.log for (a); 100 trials "
@@ -808,6 +812,7 @@ TIMEOUTS: dict[str, int] = {
     "T-B10-54": 120,
     "T-A3-51": 60,  # the hang delay's window of 5.6 s (an unclamped 5000 ms measured, ek43), the keyed timeout half
     "T-A3-82": 3600,  # a3_82_runs cycles (default 100) per case and KEYED_TIMEOUT, each ended by a reset: emulated s
+    "T-A3-85": 3600,  # a3_85_runs holds (default 100), each ended by a RESTART: emulated s
     # group B on the emulator: each PA temperature step held up to 5 time constants (P-SEN-4 5 s) and power cycles
     "T-A3-31": 150, "T-B8-13": 360, "T-B8-14": 120,
     "T-A3-02": 900, "T-A3-12": 300, "T-A3-24": 300, "T-B8-16": 240,
