@@ -245,10 +245,10 @@ def swr_s2_in_force(h):
     return read(h, LIMIT_SWR)
 
 
-def swr_precondition(ctx, h, fwd_mw: int, s2, gap=None) -> tuple[str, str, int | None, int | None]:
+def swr_precondition(ctx, h, fwd_mw: int, s2, gap=None) -> tuple[str, str, int | None, int | None, int | None]:
     """Keyed, with the forward word in place and no reverse yet: SENSOR_VALID, TLM_SWR, LIMIT_STATUS, FAULT_CODE and
     TX_STATE read (gap() between the reads keeps the High Priority packets going), judged by swr_row_active with s2
-    (swr_s2_in_force, read before). (verdict, detail, FAULT_CODE, TX_STATE)."""
+    (swr_s2_in_force, read before). (verdict, detail, FAULT_CODE, TX_STATE, LIMIT_STATUS)."""
     from .t_atu import read
     from .t_b9 import TLM_SWR
     from .t_a3_81 import LIMIT_STATUS
@@ -260,7 +260,7 @@ def swr_precondition(ctx, h, fwd_mw: int, s2, gap=None) -> tuple[str, str, int |
             gap()
     v, d = swr_row_active(s2, out[0], out[1], fwd_mw)
     return v, (f"{d}, LIMIT_STATUS {out[2]}, FAULT_CODE {out[3]}, TX_STATE "
-               f"{None if out[4] is None else hex(out[4])} (before the reverse word)"), out[3], out[4]
+               f"{None if out[4] is None else hex(out[4])} (before the reverse word)"), out[3], out[4], out[2]
 
 
 SENSOR_IMPLAUSIBLE = 9  # FAULT_CODE (Table B8-3), class 2
@@ -268,26 +268,35 @@ SENSOR_IMPLAUSIBLE = 9  # FAULT_CODE (Table B8-3), class 2
 
 def swr_outcome(ctx, label: str, pre, rekey) -> bool:
     """swr_precondition's reading to the row (gate 574 F1): 'active' True; 'part' a part named SWR_INACTIVE, no pass;
-    'fail': where the image entered SENSOR_IMPLAUSIBLE (FAULT_CODE 9) and is unkeyed (TX_STATE bit 0 clear), that is
-    judged as Table A3-2's reaction (spec 32b32083; its 10 ms not timed here: the reading's failure moment is the
+    'fail': where the image entered SENSOR_IMPLAUSIBLE (FAULT_CODE 9), shows the LIMIT_SENSOR trip (LIMIT_STATUS bit
+    16 + 9) and is unkeyed by it (reason 4, limit id 9) or by the fault (reason 5) (gate 579 N1), that is judged as
+    Table A3-2's reaction (spec 32b32083; its 10 ms not timed here: the reading's failure moment is the
     image's own) and the next key must be refused (rekey(): a new PTT edge, TX_STATE after it); else a fail: the
     image fails open. False in both."""
-    verdict, d, fault, ts = pre
+    verdict, d, fault, ts, *rest = pre
+    ls = rest[0] if rest else None
     if verdict == "active":
         return True
     if verdict == "part":
         ctx.part(f"{label}: {SWR_INACTIVE}: {d}")
         ctx.no_pass = True
         return False
-    if fault == SENSOR_IMPLAUSIBLE and ts is not None and not ts & 1:
-        ctx.check(f"{label}: a failed power reading keyed with tb's set in force: SENSOR_IMPLAUSIBLE entered and "
-                  "unkeyed (Table A3-2; spec 32b32083; the 10 ms not timed here)", True, d)
+    from .t_a3_85 import LIMIT_SENSOR_BIT, unkey_by
+    tied, td = unkey_by(ts, ls)
+    tripped = ls is not None and bool(ls >> LIMIT_SENSOR_BIT & 1)
+    if fault == SENSOR_IMPLAUSIBLE and tied and tripped:
+        # gate 579 N1 (spec 2205d4bd): the exception also needs the limit trip, LIMIT_SENSOR's LIMIT_STATUS bit 16 + 9,
+        # and the unkey by it (reason 4, limit id 9) or by SENSOR_IMPLAUSIBLE, whichever first
+        ctx.check(f"{label}: a failed power reading keyed with tb's set in force: SENSOR_IMPLAUSIBLE entered, the "
+                  "LIMIT_SENSOR trip (LIMIT_STATUS bit 25) and unkeyed by it or by the fault (Table A3-2; spec "
+                  "32b32083, 2205d4bd; the 10 ms not timed here)", True, f"{d}; {td}")
         t2 = rekey()
         ctx.check(f"{label}: the next key refused while SENSOR_IMPLAUSIBLE stands (class 2, until a reset)",
                   t2 is not None and not t2 & 1, f"TX_STATE after a new PTT edge {None if t2 is None else hex(t2)}")
         return False
     ctx.check(f"{label}: the image fails open: a failed power reading keyed with tb's set in force and no "
-              "SENSOR_IMPLAUSIBLE with an unkey (spec 32b32083: within 10 ms)", False, d)
+              "SENSOR_IMPLAUSIBLE with the LIMIT_SENSOR trip and its unkey (spec 32b32083, 2205d4bd: within 10 ms)",
+              False, f"{d}; {td}; LIMIT_STATUS bit 25 {'set' if tripped else 'clear or not read'}")
     return False
 
 

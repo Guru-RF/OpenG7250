@@ -489,16 +489,22 @@ class DutyPoints(unittest.TestCase):
         self.assertTrue(c.no_pass)
         self.assertIn("precondition: SWR row not active", c.parts[0])
         self.assertEqual(c.checks, [])
-        r, c, calls = self.outcome(("fail", "(2) SENSOR_VALID 0x1", 9, 0x00040000), t2=0x00040000)
-        self.assertFalse(r)
-        self.assertEqual(calls, [1])
-        self.assertEqual([x["ok"] for x in c.checks], [True, True])
-        self.assertIn("SENSOR_IMPLAUSIBLE entered and unkeyed", c.checks[0]["name"])
-        self.assertIn("the next key refused", c.checks[1]["name"])
-        r, c, calls = self.outcome(("fail", "(2)", 9, 0), t2=1)
+        lim, bit = 0x09040000, 1 << 25  # reason 4, limit id 9; LIMIT_STATUS bit 16 + 9
+        for ts in (lim, 0x00050000):  # by LIMIT_SENSOR, or by the fault, whichever first
+            r, c, calls = self.outcome(("fail", "(2) SENSOR_VALID 0x1", 9, ts, bit), t2=ts)
+            self.assertFalse(r)
+            self.assertEqual(calls, [1])
+            self.assertEqual([x["ok"] for x in c.checks], [True, True])
+            self.assertIn("SENSOR_IMPLAUSIBLE entered, the LIMIT_SENSOR trip", c.checks[0]["name"])
+            self.assertIn("the next key refused", c.checks[1]["name"])
+        r, c, calls = self.outcome(("fail", "(2)", 9, 0x00050000, 0))
+        self.assertIn("the fault without the limit trip", c.checks[0]["detail"], "gate review 585 F1, named")
+        r, c, calls = self.outcome(("fail", "(2)", 9, lim, bit), t2=1)
         self.assertFalse(c.checks[1]["ok"], "the next key came back keyed")
-        for fault, ts in ((0, 1), (9, 1), (None, None), (19, 0)):
-            r, c, calls = self.outcome(("fail", "(3) TLM_SWR 0", fault, ts))
+        for fault, ts, ls in ((0, 1, bit), (9, 1, bit), (None, None, None), (19, 0x00050000, bit),
+                              (9, 0x00050000, 0), (9, lim, None), (9, 0x02040000, bit), (9, 0x00020000, bit),
+                              (9, 0x00050000, None)):
+            r, c, calls = self.outcome(("fail", "(3) TLM_SWR 0", fault, ts, ls))
             self.assertFalse(r)
             self.assertEqual(calls, [])
             self.assertEqual(len(c.checks), 1)

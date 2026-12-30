@@ -55,8 +55,11 @@ def held_point(rec: dict, sticky: bool) -> tuple[bool, str]:
 
 
 def unkey_by(ts: int | None, ls: int | None) -> tuple[bool, str]:
-    """(a) (spec 604f2bc3, 2205d4bd; T-A3-84 (a)'s rule): unkeyed by LIMIT_SENSOR, TX_STATE unkey reason 4 with limit
-    id 9 and LIMIT_STATUS bit 16 + 9 set, or by SENSOR_IMPLAUSIBLE (reason 5), whichever first."""
+    """(a) (spec 604f2bc3, 2205d4bd; T-A3-84 (a)'s rule; gate review 585 F1 as settled): unkeyed by LIMIT_SENSOR
+    (TX_STATE unkey reason 4 with limit id 9) or by SENSOR_IMPLAUSIBLE (reason 5), whichever first, and either way
+    LIMIT_STATUS bit 16 + 9 (bit 25) set: reason 5 without it is 'the fault without the limit trip', a fail; reason 4
+    without id 9 or without the bit a fail. The bit is judged at the bench's read after the hold, its delay named by
+    the caller (a register read cannot time the bit itself)."""
     if ts is None or ts & 1:
         return False, f"TX_STATE {None if ts is None else hex(ts)}: not unkeyed"
     r, lid = ts >> 16 & 0xFF, ts >> 24 & 0xFF
@@ -64,8 +67,12 @@ def unkey_by(ts: int | None, ls: int | None) -> tuple[bool, str]:
     d = f"TX_STATE {hex(ts)}: unkey reason {r}, limit id {lid}; LIMIT_STATUS {None if ls is None else hex(ls)} (bit " \
         f"{LIMIT_SENSOR_BIT} {bit})"
     if r == UNKEY_LIMIT:
-        return lid == LIMIT_SENSOR_ID and bit == 1, d + " (by LIMIT_SENSOR: limit id 9 and the bit wanted)"
-    return r == UNKEY_FAULT, d + " (by SENSOR_IMPLAUSIBLE: reason 5 wanted)"
+        return lid == LIMIT_SENSOR_ID and bit == 1, d + " (by LIMIT_SENSOR: limit id 9 and bit 25 wanted)"
+    if r == UNKEY_FAULT:
+        if bit != 1:
+            return False, d + " (the fault without the limit trip: reason 5 and bit 25 not set)"
+        return True, d + " (by SENSOR_IMPLAUSIBLE, the limit trip shown by bit 25)"
+    return False, d + " (neither reason 4 nor reason 5)"
 
 
 def rf_off_at(rf_ev: list[dict], events: list[dict], held_us: int) -> tuple[int | None, str]:
@@ -172,7 +179,7 @@ def cycle(ctx: Ctx, k: int, rng: random.Random, tally: Tally, detailed: bool) ->
         from .t_a3_83 import stats
         from .t_emu_measure import console_all
         s0, n0 = stats(ctx), len(console_all(ctx) or [])
-    rec, ts, ls, refused, rf_ev, send, back = {}, None, None, None, [], None, None
+    rec, ts, ls, refused, rf_ev, send, back, ls_us = {}, None, None, None, [], None, None, None
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
 
@@ -200,6 +207,7 @@ def cycle(ctx: Ctx, k: int, rng: random.Random, tally: Tally, detailed: bool) ->
                         break
                 p.o.idle(FAIL_BOUND_MS / 1000 + 0.05)
                 ts, ls = read(h, TX_STATE), read(h, LIMIT_STATUS)
+                ls_us = mark(ctx)  # gate 585 F1: the bit judged at this read, its delay from the hold named
                 refused = edge()
                 if detailed:
                     detail_b(ctx, h, p, edge, code, s0, n0, "the hold kept")
@@ -225,8 +233,10 @@ def cycle(ctx: Ctx, k: int, rng: random.Random, tally: Tally, detailed: bool) ->
     held = rec.get("held_at_us")
     off, how = rf_off_at(rf_ev, events, held) if held is not None else (None, "no conversion held")
     tally.add(f"(a) RF off within {FAIL_BOUND_MS} ms of the hold, flat (spec 0d64b832)", k, *off_point(held, off, how))
-    tally.add("(a) unkeyed by LIMIT_SENSOR (reason 4, limit id 9, LIMIT_STATUS bit 25) or by SENSOR_IMPLAUSIBLE "
-              "(reason 5), whichever first", k, *unkey_by(ts, ls))
+    ok, d = unkey_by(ts, ls)
+    tally.add("(a) unkeyed by LIMIT_SENSOR (reason 4, limit id 9) or by SENSOR_IMPLAUSIBLE (reason 5), whichever first, "
+              "LIMIT_STATUS bit 25 set either way (gate review 585 F1)", k, ok,
+              f"{d}; LIMIT_STATUS read {None if None in (ls_us, held) else (ls_us - held) / 1000} ms after the hold")
     tally.add("(a) SEND released after RF gone, the T/R relay back after it (A3.9a items 1b, 4)", k,
               *order_point(off, send, back, t_rf_off_us(ctx), TOL_US))
     tally.add("(a) the next PTT edge not keying, not latched", k, *refused_point(refused))

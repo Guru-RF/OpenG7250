@@ -47,7 +47,12 @@ class Points(unittest.TestCase):
         bit = 1 << A.LIMIT_SENSOR_BIT
         self.assertEqual(A.LIMIT_SENSOR_BIT, 25)
         self.assertTrue(A.unkey_by(lim, bit)[0])
-        self.assertTrue(A.unkey_by(A.UNKEY_FAULT << 16, 0)[0])
+        self.assertTrue(A.unkey_by(A.UNKEY_FAULT << 16, bit)[0], "reason 5 with bit 25")
+        ok, d = A.unkey_by(A.UNKEY_FAULT << 16, 0)
+        self.assertFalse(ok, "gate review 585 F1: reason 5 without bit 25")
+        self.assertIn("the fault without the limit trip", d)
+        self.assertFalse(A.unkey_by(A.UNKEY_FAULT << 16, None)[0], "reason 5, LIMIT_STATUS not read")
+        self.assertFalse(A.unkey_by((A.LIMIT_SENSOR_ID << 24) | (3 << 16), bit)[0], "reason 3")
         self.assertFalse(A.unkey_by(lim, 0)[0], "the bit not set")
         self.assertFalse(A.unkey_by(lim, None)[0], "LIMIT_STATUS not read")
         self.assertFalse(A.unkey_by((2 << 24) | (A.UNKEY_LIMIT << 16), bit)[0], "the SWR limit, not LIMIT_SENSOR")
