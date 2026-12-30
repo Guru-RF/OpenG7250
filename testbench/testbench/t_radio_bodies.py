@@ -1241,22 +1241,29 @@ def lag_sign(tail_ddc0: int, status: int | None) -> bool:
     return tail_ddc0 > 0 and status == DDC0_RUNNING
 
 
-def judge_span(packets: list[bytes], n: int, sign: bool = False) -> tuple[str, str]:
+def judge_span(packets: list[bytes], n: int, sign: bool = False, excused=frozenset()) -> tuple[str, str]:
     """T-B6-09 "without loss" on n consecutive sequence numbers from the first packet judged (openg7250's go, 25 Dec):
     ("fail", ...) on no packet at all, or a sequence gap among them; short of n with no gap ("lag", ...) only with a
     sign the radio kept streaming (lag_sign: the packets still on the way, no verdict on the image), else a fail (a
-    stall and a bench lag told apart, gate 331 F1); else ("ok", ...)."""
+    stall and a bench lag told apart, gate 331 F1); else ("ok", ...). `excused`: the (before, after) sequence-number
+    pairs of planned pauses (flash_gaps: store flash work while unkeyed), no loss; named in the detail."""
     first = packets[:n]
     if not first:
         return "fail", f"no DDC0 packet in the window and the tail ({n} due)"
-    gaps = seq_gaps(first)
+    all_gaps = seq_gaps(first)
+    gaps = [g for g in all_gaps if g not in excused]
+    planned = len(all_gaps) - len(gaps)
     if gaps:
-        return "fail", f"{len(first)} packets of {n}, gaps {gaps[:3]}"
+        return "fail", f"{len(first)} packets of {n}, gaps {gaps[:3]}" + (
+            f" ({planned} planned pauses besides, not counted)" if planned else "")
     if len(first) < n:
         if sign:
             return "lag", f"{len(first)} of {n} consecutive packets by the tail's end, no gap; still streaming"
         return "fail", (f"{len(first)} of {n} consecutive packets by the tail's end, no gap, and no sign the radio "
                         "kept streaming (no DDC0 packet in the tail with STREAM_STATUS DDC0 0x80 after it)")
+    if planned:
+        return "ok", (f"{n} packets from {seq_of(first[0])}, no gap but {planned} planned pauses (store flash work "
+                      "while unkeyed), not counted as loss")
     return "ok", f"{n} consecutive packets from {seq_of(first[0])}, no gap"
 
 
@@ -1413,17 +1420,144 @@ def emit_marks(ctx, label, results, suffix: str = "") -> None:
 
 
 def marked_loss(ddc: list[tuple[float, int]], status: list[tuple[float, int]], s0, s1, want: float,
-                share: float | None, brackets=None, session_end=None) -> list[tuple[str, bool | None, str]]:
+                share: float | None, brackets=None, session_end=None,
+                excused=frozenset()) -> list[tuple[str, bool | None, str]]:
     """T-B6-09 at 192 ksps (0149 (a1); B11.7; Table M-6): judged by the marks, not "without loss", over one stream of
     DDC0 packets (judge_marks). `brackets`: the two GET_STATS answers' (i0, i1) in ddc (t_0142.bracketed_stats): the
     counters judged over the skips between them (fw-m4, 25 Dec), not over all. session_end: session_tail's reading
-    (spec e8b0eaed; gate 479 N1)."""
+    (spec e8b0eaed; gate 479 N1). `excused`: the (before, after) sequence-number pairs of planned pauses (flash_gaps:
+    store flash work while unkeyed): left out of the bit's rule, rx_lost's count and the share, as a retune's pause."""
+    skips = planned_out(ddc, excused)
     if brackets is None or len(brackets) < 2:
-        return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, session_end=session_end)
+        return judge_marks(skips, len(ddc), status, s0, s1, want, share, session_end=session_end)
     from .t_0142 import counted_skips
-    inside, edge = counted_skips(ddc, brackets[0], brackets[-1])
-    return judge_marks(seq_skips(ddc), len(ddc), status, s0, s1, want, share, inside, edge,
+    inside, edge = counted_skips(ddc, brackets[0], brackets[-1], pause_indices(ddc, excused))
+    return judge_marks(skips, len(ddc), status, s0, s1, want, share, inside, edge,
                        [b - a for a, b in (brackets[0], brackets[-1])], session_end=session_end)
+
+
+def pause_indices(ddc: list[tuple[float, int]], excused) -> set[int]:
+    """The indices in ddc of the packet after each excused gap (its (before, after) sequence numbers in excused)."""
+    return {k for k in range(1, len(ddc)) if (ddc[k - 1][1], ddc[k][1]) in excused}
+
+
+def planned_out(ddc: list[tuple[float, int]], excused) -> list[tuple[float, int]]:
+    """seq_skips of ddc without the excused gaps (planned pauses)."""
+    ks = pause_indices(ddc, excused)
+    return [(ddc[k][0], ((ddc[k][1] - ddc[k - 1][1]) & 0xFFFFFFFF) - 1) for k in range(1, len(ddc))
+            if (ddc[k][1] - ddc[k - 1][1]) & 0xFFFFFFFF != 1 and k not in ks]
+
+
+# T-B6-09, gate 3 (openg7250, 30 Dec): a DDC0 gap that coincides with store flash work (an erase or a program of the
+# store sectors in flash.log; B2.3 "Flash work") while the radio is unkeyed (A3.6b) is a planned pause, as emu-ddc0's
+# labels for a rate change or a retune: labelled with its span, not counted as loss or late. The same gap while keyed
+# (or armed: B2.3, flash work MUST NOT start while armed or keyed) is named, not excused.
+STORE_SECTORS = (6, 7)  # the store (0061)
+PROGRAM_LEAD_US = 1_000  # a program entry's t_us is the end of its first word (emu ed82657c): its start this before
+
+
+def store_work(entries: list[dict]) -> list[tuple[int, int, str]]:
+    """(start us, end us, label) of each erase or program of a store sector in flash.log entries (emulated time): an
+    erase from t_us to t_end_us; a program run or word from PROGRAM_LEAD_US before t_us to t_last_us (or t_end_us)."""
+    from .flash import sector_of
+    from .t_flash import WORD, is_word
+    out = []
+    for e in entries:
+        op = e.get("op")
+        if (op not in ("erase", "program") and not is_word(e)) or e.get("t_us") is None:
+            continue
+        sec = e.get("sector")
+        if sec is None and e.get("address") is not None:
+            a = e["address"]
+            sec = sector_of(int(a, 0) if isinstance(a, str) else int(a))
+        if sec not in STORE_SECTORS:
+            continue
+        t0 = int(e["t_us"])
+        t1 = max(int(e.get(k) or t0) for k in ("t_us", "t_end_us", "t_last_us"))
+        if op != "erase":
+            t0 -= PROGRAM_LEAD_US
+        out.append((t0, t1, f"{WORD if is_word(e) else op} sector {sec} {t0}..{t1} us"))
+    return out
+
+
+def flash_gaps(packets: list[bytes], send_us: list[int | None], work: list[tuple[int, int, str]],
+               unkeyed: bool) -> dict:
+    """The DDC0 gaps (consecutive packets whose sequence numbers step by more than 1) against store flash work: a gap's
+    span from the radio's send of the packet before it to the send of the one after (send_us, net.log, emulated us); a
+    gap coincides with work whose span overlaps it. {"planned": [(pair, skipped, t0, t1, labels)]} where unkeyed (the
+    pairs excused), "keyed" the same where not (named, not excused), "unplaced": gaps with a send time unknown while
+    there is store work (counted as loss)."""
+    out = {"planned": [], "keyed": [], "unplaced": []}
+    if not work:
+        return out
+    for k in range(1, len(packets)):
+        a, b = seq_of(packets[k - 1]), seq_of(packets[k])
+        n = ((b - a) & 0xFFFFFFFF) - 1
+        if n <= 0 or n >= 1 << 31:
+            continue
+        t0, t1 = (send_us[k - 1], send_us[k]) if k < len(send_us) else (None, None)
+        if t0 is None or t1 is None:
+            out["unplaced"].append(((a, b), n))
+            continue
+        hit = [lab for w0, w1, lab in work if w0 <= t1 and t0 <= w1]
+        if hit:
+            out["planned" if unkeyed else "keyed"].append(((a, b), n, t0, t1, hit))
+    return out
+
+
+def excused_pairs(fg: dict) -> frozenset:
+    return frozenset(g[0] for g in fg.get("planned", []))
+
+
+def flash_gap_info(ctx, label: str, fg: dict) -> None:
+    """flash_gaps' reading as information lines: the planned pauses with their spans; gaps with store work while keyed
+    or armed, not excused; gaps not placed in time (counted as loss)."""
+    def spans(gs):
+        return "; ".join(f"seq {a}->{b} ({n} skipped) {t0}..{t1} us with {', '.join(h[:2])}"
+                         for (a, b), n, t0, t1, h in gs[:3]) + (" and more" if len(gs) > 3 else "")
+    if fg["planned"]:
+        ctx.check(f"information (not judged): {label}: planned pauses, store flash work while unkeyed (B2.3; A3.6b), "
+                  "not counted as loss or late", True,
+                  f"{len(fg['planned'])} gaps, {sum(g[1] for g in fg['planned'])} packets: {spans(fg['planned'])}")
+    if fg["keyed"]:
+        ctx.check(f"information (not judged): {label}: gaps with store flash work while armed or keyed, not excused "
+                  "(B2.3: flash work MUST NOT start while armed or keyed)", True,
+                  f"{len(fg['keyed'])} gaps, {sum(g[1] for g in fg['keyed'])} packets: {spans(fg['keyed'])}")
+    if fg["unplaced"]:
+        ctx.check(f"information (not judged): {label}: gaps not placed against the store flash work (no net.log send "
+                  "time), counted as loss", True,
+                  f"{len(fg['unplaced'])} gaps: {[p for p, _ in fg['unplaced'][:3]]}")
+
+
+def emu_t_us(ctx) -> int | None:
+    """hw.observe's emulated t_us now (None off the emulator or without an answer)."""
+    from .core import is_model
+    if ctx.kind != "emulator" or is_model(ctx.endpoint) or "hw.observe" not in ctx.endpoint.get("fixtures", []):
+        return None
+    try:
+        return (ctx.fixture("hw.observe") or {}).get("t_us")
+    except Exception:  # noqa: BLE001 - a reading for the labels only
+        return None
+
+
+def flash_work_gaps(ctx, packets: list[bytes], host_port: int, t_a, t_b, unkeyed: bool) -> dict:
+    """flash_gaps for one T-B6-09 sub-run on the emulator: store work from flash.log within t_a..t_b (hw.observe us,
+    the sub-run's window; all of the test's where unknown), each gap placed by net.log's send times of DDC0 packets
+    to host_port. Empty without a gap, flash.log, or store work."""
+    from .p2 import PORT_DDC0
+    empty = {"planned": [], "keyed": [], "unplaced": []}
+    if not seq_gaps(packets) or "flash.log" not in ctx.endpoint.get("fixtures", []):
+        return empty
+    from .t_flash import flog
+    work = [w for w in store_work(flog(ctx, 0))
+            if (t_a is None or w[1] >= t_a) and (t_b is None or w[0] <= t_b)]
+    if not work:
+        return empty
+    send: list = [None] * len(packets)
+    if "net.log" in ctx.endpoint.get("fixtures", []):
+        from .t_a2 import netlog_read, sends_in_order
+        send = sends_in_order(netlog_read(ctx), PORT_DDC0, host_port, packets)
+    return flash_gaps(packets, send, work, unkeyed)
 
 
 def loss_share(ctx) -> float | None:
@@ -1573,7 +1707,9 @@ def b6_09_body(ctx: Ctx):
     DDC0 streaming at the rate before each arm (ddc0_streaming), and a disarm shown (TX_ARM_STATE 0, DDC0 not held
     with reason 16) before each armed session's stop (disarm_settled), the keyed part as well. 0148 (spec 06f58d88): the keyed case with the host's I&Q
     at least 5 ms ahead: the feed runs LEAD_FEED_S before the key, and the lead is judged from the DUC depth
-    (keyed_lead)."""
+    (keyed_lead). Gate 3 (openg7250, 30 Dec): a DDC0 gap with store flash work in flash.log while unkeyed and not armed
+    (B2.3; A3.6b) a planned pause, labelled with its span and not counted as loss or late (flash_work_gaps); with flash
+    work while armed or keyed, named and not excused."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
     secs = float(ctx.params.get("b6_09_s", 2))
     with Host(ctx.net) as h:  # one CAP_REQUEST (emu's rA: a second within 1 s rests on its retry, B4.4 item 4)
@@ -1608,6 +1744,7 @@ def b6_09_body(ctx: Ctx):
                 stamps = KeepaliveStamps(clock.now)
                 with (iq_feed(ctx, h, 0.05) if mode != "none" else nullcontext()):
                     alive(h, 0.2, PORT_DDC0, stamps)
+                    ta = emu_t_us(ctx)  # the sub-run's window in emulated us, for store flash work (flash_work_gaps)
                     # GET_STATS bracketed in the DDC0 stream (fw-m4, 25 Dec): the packets queued before each request
                     # and those queued while it was answered (Host.recv_ready), not when the bench reads them
                     list(h.recv_ready())  # received before s0's request: not in the run
@@ -1626,6 +1763,7 @@ def b6_09_body(ctx: Ctx):
                     q1 = list(h.recv_ready())
                     s1 = stats_of(ctx)
                     a1 = list(h.recv_ready())
+                    tb = emu_t_us(ctx)
                     # after the judged set (a register read may take packets): a short span a lag only while streaming
                     sign = lag_sign(sum(1 for x in tail if x[0] == PORT_DDC0), ddc0_status(h))
                     n_ddc = lambda xs: sum(1 for x in xs if x[0] == PORT_DDC0)
@@ -1638,14 +1776,19 @@ def b6_09_body(ctx: Ctx):
             got = [d for p_, d, _ in pk if p_ == PORT_DDC0]
             from .t_rx_loss import never_delivered
             never_delivered(ctx, f"{rate} ksps, {where}", len(got), s0, s1)
+            # gate 3 (openg7250, 30 Dec): a gap with store flash work while unkeyed and not armed a planned pause
+            fg = flash_work_gaps(ctx, got, h.port, ta, tb, unkeyed=mode != "armed")
+            flash_gap_info(ctx, f"{rate} ksps, {where}", fg)
+            exc = excused_pairs(fg)
             ctx.check(f"information (not judged): {rate} ksps, {where}: the window, {win_s:.2f} s of radio time, "
                       f"{win_n} DDC0 packets in it; {len(got)} with the brackets and the tail", True,
                       f"span {seq_span(got)} sequence numbers")
             last_t = max((t for p_, _, t in pk if p_ == PORT_DDC0), default=None)
             if rate <= LOSS_FREE_MAX:  # 0149 (a1): 48 and 96 ksps without loss
-                verdict, detail = judge_span(got, n_want, sign)
+                verdict, detail = judge_span(got, n_want, sign, exc)
                 name = f"{rate} ksps, {where}: {secs:g} s without loss ({n_want} consecutive DDC0 sequence numbers)"
-                if verdict == "fail" and got and not seq_gaps(got[:n_want]) and bench_paused(ctx, stamps, last_t, name):
+                if verdict == "fail" and got and not [g for g in seq_gaps(got[:n_want]) if g not in exc] \
+                        and bench_paused(ctx, stamps, last_t, name):
                     pass  # short, no gap, no sign: the bench's keepalives paused (a part)
                 elif verdict == "lag":
                     ctx.part(f"{name}: {LAGGED} ({detail})")
@@ -1673,10 +1816,10 @@ def b6_09_body(ctx: Ctx):
                 heads = [d[:16] for p_, d, _ in pk if p_ == PORT_DDC and len(d) > 30]
                 emit_marks(ctx, f"{rate} ksps, {where}: ",
                            marked_loss(ddc, st, s0, s1, n_want if seq_span(got) >= n_want else None,
-                                       None if armed else share, brackets, session_tail(ctx, h.port, heads)))
+                                       None if armed else share, brackets, session_tail(ctx, h.port, heads), exc))
                 if armed:
                     from .t_0142 import share_info
-                    share_info(ctx, seq_skips(ddc), len(ddc), share, f"({rate} ksps, {where})")
+                    share_info(ctx, planned_out(ddc, exc), len(ddc), share, f"({rate} ksps, {where})")
     paused = [r for r in rates if r > kmax]
     if paused:
         ctx.part(f"with TX IQ (keyed) at {paused} ksps: above ddc0_keyed_max {kmax}, DDC0 pauses while keyed beside the "
@@ -1702,6 +1845,7 @@ def b6_09_body(ctx: Ctx):
                     h.recv(0.05, PORT_DDC0)
                     got, depth = [], []
                     e = Elapsed(secs)  # host and radio time (the host-clock audit, 2 Dec)
+                    ta = emu_t_us(ctx)
                     w0 = clock.now()
                     while e.more():
                         h.keepalive(**dict(o.hp, ptt=True))
@@ -1716,10 +1860,14 @@ def b6_09_body(ctx: Ctx):
                                                          lambda: h.keepalive(**dict(o.hp, ptt=True))) if p_ == PORT_DDC0]
                     got += tail  # the tail while still keyed
                     sign = lag_sign(len(tail), ddc0_status(h))  # after the judged set, still keyed
+                    tb = emu_t_us(ctx)
                     o.set(ptt=False)
                 keyed_lead(ctx, depth, rate)
                 from .t_rx_loss import never_delivered
                 never_delivered(ctx, f"{rate} ksps with TX IQ (keyed)", len(got), None, None)
+                # gate 3: a gap with store flash work while keyed named, not excused (B2.3)
+                flash_gap_info(ctx, f"{rate} ksps with TX IQ (keyed)",
+                               flash_work_gaps(ctx, got, h.port, ta, tb, unkeyed=False))
                 ctx.check(f"information (not judged): {rate} ksps with TX IQ (keyed): the window, {win_s:.2f} s of radio "
                           f"time, {win_n} DDC0 packets in it; {len(got)} with the tail", True,
                           f"span {seq_span(got)} sequence numbers")
