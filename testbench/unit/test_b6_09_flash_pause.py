@@ -42,7 +42,7 @@ class FlashGaps(unittest.TestCase):
         self.assertEqual(R.excused_pairs(fg), {(3, 40), (42, 60)})
 
     def test_a_gap_beside_no_work_stays_loss(self):
-        fg = R.flash_gaps(self.PK, self.SEND, [(950_000, 960_000, "erase sector 7")], unkeyed=True)
+        fg = R.flash_gaps(self.PK, self.SEND, [(500_000, 960_000, "erase sector 7")], unkeyed=True)
         self.assertEqual(R.excused_pairs(fg), {(42, 60)}, "3->40 ends before the erase, so it is loss")
 
     def test_keyed_named_not_excused(self):
@@ -56,7 +56,27 @@ class FlashGaps(unittest.TestCase):
         self.assertEqual(R.excused_pairs(fg), frozenset())
 
     def test_no_work_nothing(self):
-        self.assertEqual(R.flash_gaps(self.PK, self.SEND, [], True), {"planned": [], "keyed": [], "unplaced": []})
+        self.assertEqual(R.flash_gaps(self.PK, self.SEND, [], True),
+                         {"planned": [], "keyed": [], "long": [], "unplaced": []})
+
+    def test_a_long_gap_beside_a_short_program_is_loss(self):
+        """Gate 558 F1: a 2 s gap that touches one 1 ms program_word is not excused; both spans named."""
+        pk, send = [pkt(1), pkt(2), pkt(1600)], [0, 1_240, 2_001_240]
+        work = R.store_work([{"op": "program_word", "sector": 6, "t_us": 1_000_000}])
+        fg = R.flash_gaps(pk, send, work, unkeyed=True)
+        self.assertEqual(R.excused_pairs(fg), frozenset())
+        self.assertEqual([g[0] for g in fg["long"]], [(2, 1600)])
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        R.flash_gap_info(c, "48 ksps, x", fg)
+        self.assertIn("counted as loss", c.checks[0]["name"])
+        self.assertIn("1240..2001240 us with program_word sector 6 999000..1000000 us", c.checks[0]["detail"])
+
+    def test_the_drain_margin(self):
+        """b609q: a 1.5 s stretch against a 1.1 s erase is within the erase plus FLASH_DRAIN_US (0.5 s); 1.7 s not."""
+        work = R.store_work([{"op": "erase", "sector": 7, "t_us": 100_000, "t_end_us": 1_200_000}])
+        for gap_us, ok in ((1_500_000, True), (1_600_000, True), (1_700_000, False)):
+            fg = R.flash_gaps([pkt(1), pkt(500)], [50_000, 50_000 + gap_us], work, unkeyed=True)
+            self.assertEqual(bool(R.excused_pairs(fg)), ok, gap_us)
 
     def test_info_lines(self):
         c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
@@ -72,6 +92,37 @@ class FlashGaps(unittest.TestCase):
         c = core.Ctx({"kind": "model", "radio": {"ip": "x"}, "fixtures": []})
         self.assertIsNone(R.emu_t_us(c))
         self.assertEqual(R.flash_work_gaps(c, self.PK, 1, None, None, True)["planned"], [])
+
+
+class StartedWhileArmed(unittest.TestCase):
+    """Gate 558 N1: store work begun inside the armed window a judged fail (B2.3); work begun before it not judged."""
+
+    def run_(self, entries, t_a=1_000_000, t_b=3_000_000, fixtures=("flash.log",)):
+        from unittest import mock
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": list(fixtures)})
+        with mock.patch("testbench.t_flash.flog", lambda ctx, first=0: list(entries)):
+            R.work_started_while_armed(c, "192 ksps, armed", t_a, t_b)
+        return c.checks
+
+    def test_started_inside_fails(self):
+        ch = self.run_([{"op": "erase", "sector": 6, "t_us": 2_000_000, "t_end_us": 2_900_000}])
+        self.assertEqual(len(ch), 1)
+        self.assertFalse(ch[0]["ok"])
+        self.assertIn("erase sector 6", ch[0]["detail"])
+
+    def test_started_before_not_judged(self):
+        ch = self.run_([{"op": "erase", "sector": 6, "t_us": 500_000, "t_end_us": 1_500_000},
+                        {"op": "erase", "sector": 3, "t_us": 2_000_000, "t_end_us": 2_100_000}])
+        self.assertTrue(ch[0]["ok"], ch)
+
+    def test_nothing_without_the_window_or_log(self):
+        self.assertEqual(self.run_([ERASE6], t_a=None), [])
+        self.assertEqual(self.run_([ERASE6], fixtures=()), [])
+
+    def test_wired_for_armed_and_keyed(self):
+        src = inspect.getsource(R.b6_09_body)
+        self.assertIn('if mode == "armed":  # gate 558 N1', src)
+        self.assertIn('work_started_while_armed(ctx, f"{rate} ksps with TX IQ (keyed)", ta, tb)', src)
 
 
 class Judged(unittest.TestCase):

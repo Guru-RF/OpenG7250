@@ -1454,6 +1454,9 @@ def planned_out(ddc: list[tuple[float, int]], excused) -> list[tuple[float, int]
 # (or armed: B2.3, flash work MUST NOT start while armed or keyed) is named, not excused.
 STORE_SECTORS = (6, 7)  # the store (0061)
 PROGRAM_LEAD_US = 1_000  # a program entry's t_us is the end of its first word (emu ed82657c): its start this before
+# gate 558 F1: a gap is excused only if no longer than the overlapping work's span plus this, the drain after the work
+# (b609q: a 1.5 s stretch against a 1.1 s erase, 0.4 s over); a longer gap is loss, both spans named
+FLASH_DRAIN_US = 500_000
 
 
 def store_work(entries: list[dict]) -> list[tuple[int, int, str]]:
@@ -1485,9 +1488,10 @@ def flash_gaps(packets: list[bytes], send_us: list[int | None], work: list[tuple
     """The DDC0 gaps (consecutive packets whose sequence numbers step by more than 1) against store flash work: a gap's
     span from the radio's send of the packet before it to the send of the one after (send_us, net.log, emulated us); a
     gap coincides with work whose span overlaps it. {"planned": [(pair, skipped, t0, t1, labels)]} where unkeyed (the
-    pairs excused), "keyed" the same where not (named, not excused), "unplaced": gaps with a send time unknown while
-    there is store work (counted as loss)."""
-    out = {"planned": [], "keyed": [], "unplaced": []}
+    pairs excused), "keyed" the same where not (named, not excused), "long": a coinciding gap longer than the work's span
+    (first start to last end of the work it overlaps) plus FLASH_DRAIN_US (gate 558 F1: named with both spans,
+    counted as loss), "unplaced": gaps with a send time unknown while there is store work (counted as loss)."""
+    out = {"planned": [], "keyed": [], "long": [], "unplaced": []}
     if not work:
         return out
     for k in range(1, len(packets)):
@@ -1499,9 +1503,16 @@ def flash_gaps(packets: list[bytes], send_us: list[int | None], work: list[tuple
         if t0 is None or t1 is None:
             out["unplaced"].append(((a, b), n))
             continue
-        hit = [lab for w0, w1, lab in work if w0 <= t1 and t0 <= w1]
-        if hit:
-            out["planned" if unkeyed else "keyed"].append(((a, b), n, t0, t1, hit))
+        over = [(w0, w1, lab) for w0, w1, lab in work if w0 <= t1 and t0 <= w1]
+        if not over:
+            continue
+        hit = [lab for _, _, lab in over]
+        if not unkeyed:
+            out["keyed"].append(((a, b), n, t0, t1, hit))
+        elif t1 - t0 > max(w1 for _, w1, _ in over) - min(w0 for w0, _, _ in over) + FLASH_DRAIN_US:
+            out["long"].append(((a, b), n, t0, t1, hit))
+        else:
+            out["planned"].append(((a, b), n, t0, t1, hit))
     return out
 
 
@@ -1523,6 +1534,11 @@ def flash_gap_info(ctx, label: str, fg: dict) -> None:
         ctx.check(f"information (not judged): {label}: gaps with store flash work while armed or keyed, not excused "
                   "(B2.3: flash work MUST NOT start while armed or keyed)", True,
                   f"{len(fg['keyed'])} gaps, {sum(g[1] for g in fg['keyed'])} packets: {spans(fg['keyed'])}")
+    if fg.get("long"):
+        ctx.check(f"information (not judged): {label}: gaps beside store flash work but longer than the work plus "
+                  f"{FLASH_DRAIN_US / 1e6:g} s (its drain), counted as loss (gate 558 F1)", True,
+                  f"{len(fg['long'])} gaps, {sum(g[1] for g in fg['long'])} packets: {spans(fg['long'])} (the work's "
+                  "span in each label)")
     if fg["unplaced"]:
         ctx.check(f"information (not judged): {label}: gaps not placed against the store flash work (no net.log send "
                   "time), counted as loss", True,
@@ -1545,7 +1561,7 @@ def flash_work_gaps(ctx, packets: list[bytes], host_port: int, t_a, t_b, unkeyed
     the sub-run's window; all of the test's where unknown), each gap placed by net.log's send times of DDC0 packets
     to host_port. Empty without a gap, flash.log, or store work."""
     from .p2 import PORT_DDC0
-    empty = {"planned": [], "keyed": [], "unplaced": []}
+    empty = {"planned": [], "keyed": [], "long": [], "unplaced": []}
     if not seq_gaps(packets) or "flash.log" not in ctx.endpoint.get("fixtures", []):
         return empty
     from .t_flash import flog
@@ -1558,6 +1574,21 @@ def flash_work_gaps(ctx, packets: list[bytes], host_port: int, t_a, t_b, unkeyed
         from .t_a2 import netlog_read, sends_in_order
         send = sends_in_order(netlog_read(ctx), PORT_DDC0, host_port, packets)
     return flash_gaps(packets, send, work, unkeyed)
+
+
+def work_started_while_armed(ctx, label: str, t_a, t_b) -> None:
+    """Gate 558 N1 (B2.3: flash work MUST NOT start while TX is armed or keyed): in T-B6-09's armed and keyed
+    sessions, t_a..t_b (hw.observe us) lie between the arm (armed_at done) and the disarm (disarm_before_stop), so an
+    erase or program of the store whose start (store_work's, the earlier estimate for a program) falls in it started
+    while armed: a judged check. Work that only overlaps the window, started before it, is not judged here. Without
+    flash.log or the window's times, nothing."""
+    if "flash.log" not in ctx.endpoint.get("fixtures", []) or t_a is None or t_b is None:
+        return
+    from .t_flash import flog
+    started = [w for w in store_work(flog(ctx, 0)) if t_a <= w[0] <= t_b]
+    ctx.check(f"{label}: no store flash work started while armed or keyed (B2.3; flash.log against the armed window "
+              f"{t_a}..{t_b} us)", not started,
+              f"{len(started)} started: {', '.join(w[2] for w in started[:3])}" if started else "none started")
 
 
 def loss_share(ctx) -> float | None:
@@ -1708,8 +1739,9 @@ def b6_09_body(ctx: Ctx):
     with reason 16) before each armed session's stop (disarm_settled), the keyed part as well. 0148 (spec 06f58d88): the keyed case with the host's I&Q
     at least 5 ms ahead: the feed runs LEAD_FEED_S before the key, and the lead is judged from the DUC depth
     (keyed_lead). Gate 3 (openg7250, 30 Dec): a DDC0 gap with store flash work in flash.log while unkeyed and not armed
-    (B2.3; A3.6b) a planned pause, labelled with its span and not counted as loss or late (flash_work_gaps); with flash
-    work while armed or keyed, named and not excused."""
+    (B2.3; A3.6b) a planned pause, labelled with its span and not counted as loss or late (flash_work_gaps), only if
+    no longer than the work's span plus FLASH_DRAIN_US (gate 558 F1); with flash work while armed or keyed, named and
+    not excused, and store work begun inside the armed or keyed window a fail (work_started_while_armed, gate 558 N1)."""
     from .p2 import PORT_DDC, PORT_DDC0, ddc_specific, need_record
     secs = float(ctx.params.get("b6_09_s", 2))
     with Host(ctx.net) as h:  # one CAP_REQUEST (emu's rA: a second within 1 s rests on its retry, B4.4 item 4)
@@ -1780,6 +1812,8 @@ def b6_09_body(ctx: Ctx):
             fg = flash_work_gaps(ctx, got, h.port, ta, tb, unkeyed=mode != "armed")
             flash_gap_info(ctx, f"{rate} ksps, {where}", fg)
             exc = excused_pairs(fg)
+            if mode == "armed":  # gate 558 N1: store work begun inside the armed window a fail (B2.3)
+                work_started_while_armed(ctx, f"{rate} ksps, {where}", ta, tb)
             ctx.check(f"information (not judged): {rate} ksps, {where}: the window, {win_s:.2f} s of radio time, "
                       f"{win_n} DDC0 packets in it; {len(got)} with the brackets and the tail", True,
                       f"span {seq_span(got)} sequence numbers")
@@ -1868,6 +1902,7 @@ def b6_09_body(ctx: Ctx):
                 # gate 3: a gap with store flash work while keyed named, not excused (B2.3)
                 flash_gap_info(ctx, f"{rate} ksps with TX IQ (keyed)",
                                flash_work_gaps(ctx, got, h.port, ta, tb, unkeyed=False))
+                work_started_while_armed(ctx, f"{rate} ksps with TX IQ (keyed)", ta, tb)  # gate 558 N1
                 ctx.check(f"information (not judged): {rate} ksps with TX IQ (keyed): the window, {win_s:.2f} s of radio "
                           f"time, {win_n} DDC0 packets in it; {len(got)} with the tail", True,
                           f"span {seq_span(got)} sequence numbers")
