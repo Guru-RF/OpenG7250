@@ -423,7 +423,8 @@ static uint16_t command(uint8_t *d, uint16_t len)
         for(i = 0; i < n; i++)
         {
             fu_hit = 0;
-            T7(0x00) = 0; T7(0x28) = 63; T7(0x2C) = 149; T7(0x14) = 1; T7(0x10) = 0; T7(0x0C) = 1;
+            T7(0x00) = 0; T7(0x0C) = 0;                     /* no interrupt from the UG below */
+            T7(0x28) = 63; T7(0x2C) = 149; T7(0x14) = 1; T7(0x10) = 0; T7(0x0C) = 1;
             T7(0x00) = (1u << 3) | 1u;                      /* OPM, CEN */
             for(uint32_t w = 0; !fu_hit && w < 1000u; w++) { __asm volatile ("wfi"); wakes++; }
             if(!fu_hit) break;
