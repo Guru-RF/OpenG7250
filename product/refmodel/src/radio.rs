@@ -2367,11 +2367,20 @@ impl Radio {
         let (now, rf) = (self.now, self.hw.tx_levels);
         let mut listed = 0u32;
         // 282ebbfa: every sensor P-SEN-2 lists is judged, of any kind and index; one the model does not read (not in
-        // SIM_CONV at index 0: supply current 4, exciter 6, a PA temperature 1-3) has no word at all, so it is
+        // SIM_CONV at index 0, nor a PA temperature 1-3: supply current 4, exciter 6) has no word at all, so it is
         // missing once its detection time has passed since the first judged read
         let since = *self.plaus_unread_since.get_or_insert(now);
-        for e in list.iter().filter(|e| e.index != 0 || !SIM_CONV.iter().any(|c| c.1 == e.kind)) {
+        let second = |e: &crate::encodings::Sen2| e.kind == 2 && (1..=3).contains(&e.index);
+        for e in list.iter().filter(|e| (e.index != 0 || !SIM_CONV.iter().any(|c| c.1 == e.kind)) && !second(e)) {
             if now.saturating_sub(since) > e.detect_ms as u64 * MS {
+                self.plaus_fault = true;
+            }
+        }
+        // T-A3-84 (e): the model's second reader reads PA temperature sensors 1-3 (kind 2, index 1-3) with sensor 0's
+        // word; it does not fail, so they are judged on their range only
+        let w2 = crate::safety::raw_of("pa_temp_mc", sens.pa_temp_mc as i64);
+        for e in list.iter().filter(|e| second(e)) {
+            if w2 < e.low || w2 > e.high {
                 self.plaus_fault = true;
             }
         }
@@ -2383,6 +2392,10 @@ impl Radio {
             listed |= 1 << i;
             let detect = e.detect_ms as u64 * MS;
             let changes = match c.1 { 0 | 1 => rf, _ => true };
+            if sens.reader_failed {
+                self.plaus_fault = true; // spec 32b32083: a failed reader detected as such is detection at once
+                continue;
+            }
             if sens.missing >> i & 1 != 0 {
                 let last = self.plaus[i].map(|p| p.2).unwrap_or(now);
                 self.plaus[i] = Some(self.plaus[i].map_or((0, now, last), |p| (p.0, p.1, last)));
@@ -2420,6 +2433,16 @@ impl Radio {
         let sens = self.sensors.seen(self.hw.tx_levels); // a while_keyed sensor follows RF enabled
         // 282ebbfa: a sensor P-SEN-2 does not list has no range and is not judged (missing or not)
         let _listed = self.plausibility(&sens);
+        // An input that cannot be read (above Table A3-2; spec 074bdf0a, 604f2bc3): while keyed, UNKEY with the one
+        // limit id (LIMIT_SENSOR for a failed reader, else the row's own), LIMIT_STATUS bit 16 + n for every row n
+        // it makes unreadable; the next key refused while it stays unreadable (try_key), armed or keyed. Before the
+        // plausibility row's SENSOR_IMPLAUSIBLE in the same tick: the model unkeys by the trip first
+        if let Some((id, rows)) = crate::safety::unreadable(&sens) {
+            if self.tx.keyed {
+                self.faults.status |= rows << 16;
+                self.trip(id, out);
+            }
+        }
         if self.plaus_fault {
             self.plaus_fault = false;
             self.enter_fault(code::SENSOR_IMPLAUSIBLE, out); // 0137: before the T4 check
@@ -3400,9 +3423,11 @@ impl Radio {
         // B10.6 Table B10-1: EER, a DUC0 rate other than 192 ksps or bits other than 24 stand as a refusal: the PTT does
         // not key (A3.1a: PTT with DUC I&Q)
         let duc_refused = self.duc_refusal() != 0;
+        // above Table A3-2: an input that cannot be read refuses the key, not latched (A3.1a), while it stays so
+        let readable = crate::safety::unreadable(&self.sensors.seen(false)).is_none();
         let ok = self.tx_may_key() && self.arm.state == 1 && s.arm_confirmed_at.is_some()
             && inside && pa && enc_ok && !duc_refused && self.mode_class != 0 && !self.tx.keyed
-            && self.rf.pending.is_none() && !self.update_in_progress;
+            && self.rf.pending.is_none() && !self.update_in_progress && readable;
         if ok {
             // A3.9a items 3, 4: the key waits for the RF path (TX state, T/R relay, settle, SEND, RF delay)
             let target = crate::rfpath::state_of(freq, &cap::TX_BANDS);

@@ -5043,18 +5043,19 @@
    ],
    "scope": "v1.0",
    "target": "host",
-   "also": [
-    "emulator"
-   ],
+   "also": [],
    "needs": [
+    "power.cycle",
+    "rf.log",
+    "sen2.set",
+    "sensor.reader",
     "sensor.set"
    ],
-   "pending": [
-    "P-SEN-2"
-   ],
-   "tx_part": true,
+   "pending": [],
+   "tx_part": false,
    "notes": [
-    "spec marks it reference model; emulator only with the fixtures"
+    "spec marks it reference model; emulator only with the fixtures",
+    "(a) to (c) and (e) on an unlocked model, (d) on a locked one; the other half a part"
    ]
   },
   {

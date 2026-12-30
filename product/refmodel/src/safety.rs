@@ -40,6 +40,27 @@ pub mod sim {
     pub const SWR_WINDOW_US: u64 = 10_000_000; // 3 UNKEY trips within 10 s (A3.5)
 }
 
+/// An input that cannot be read (above Table A3-2; spec 074bdf0a, 604f2bc3; gate reviews 573 N1, 575 F1): the rows of
+/// Table A3-2 (limit ids) each sensor of SENSORS feeds: forward power SWR, forward power and RF while not keyed;
+/// reflected power SWR; PA temperature; supply voltage; current.
+pub const ROWS_OF: [&[u8]; 5] = [&[2, 4, 10], &[2], &[3], &[5], &[6]];
+/// LIMIT_SENSOR (Table B8-3): the limit id a failed reader unkeys with, however many rows it makes unreadable.
+pub const LIMIT_SENSOR: u8 = 9;
+
+/// The rows that cannot be read (bit n: limit id n) and the one limit id to unkey with: a failed reader ADC1 makes
+/// every row it serves unreadable (SWR, PA temperature, forward power, supply voltage, current, RF while not keyed,
+/// [HIS] HIS 85) and unkeys with LIMIT_SENSOR, its bit included; else each missing sensor's rows, the lowest id first
+/// (the model's choice of the one id for a single unknown value). None: every input reads.
+pub fn unreadable(s: &Sensors) -> Option<(u8, u32)> {
+    if s.reader_failed {
+        let rows = ROWS_OF.iter().flat_map(|r| r.iter()).fold(1u32 << LIMIT_SENSOR, |m, &n| m | 1 << n);
+        return Some((LIMIT_SENSOR, rows));
+    }
+    let rows = (0..SENSORS.len()).filter(|i| s.missing >> i & 1 != 0)
+        .flat_map(|i| ROWS_OF[i].iter()).fold(0u32, |m, &n| m | 1 << n);
+    (rows != 0).then(|| (rows.trailing_zeros() as u8, rows))
+}
+
 /// Fault codes, Table B8-3.
 pub mod code {
     pub const SWR_REPEATED: u8 = 2;
@@ -105,11 +126,16 @@ pub struct Sensors {
     /// bit n: SENSORS[n] reads its value only while the radio keys, 0 while unkeyed (sensor.set while_keyed: the
     /// PA's output follows the key at once)
     pub while_keyed: u32,
+    /// The model's sensor reader ADC1 failed (fixture sensor.reader; spec 32b32083): every sensor of SENSORS reads
+    /// as missing while it stays failed ([HIS] HIS 85: ADC1 serves forward, reflected, PA temperature, supply and
+    /// current). The model's second reader (PA temperature sensors 1-3, kind 2 index 1-3) does not fail.
+    pub reader_failed: bool,
 }
 
 impl Default for Sensors {
     fn default() -> Self {
-        Sensors { fwd_mw: 0, refl_mw: 0, pa_temp_mc: 25_000, supply_mv: 13_800, current_ma: 0, missing: 0, while_keyed: 0 }
+        Sensors { fwd_mw: 0, refl_mw: 0, pa_temp_mc: 25_000, supply_mv: 13_800, current_ma: 0, missing: 0, while_keyed: 0,
+                  reader_failed: false }
     }
 }
 
@@ -146,6 +172,9 @@ impl Sensors {
     /// The readings as the safety core sees them: a while_keyed sensor reads 0 while unkeyed.
     pub fn seen(&self, keyed: bool) -> Sensors {
         let mut s = self.clone();
+        if s.reader_failed {
+            s.missing |= (1 << SENSORS.len()) - 1; // a failed reader: none of its sensors read (spec 32b32083)
+        }
         if !keyed {
             if s.while_keyed & 1 != 0 {
                 s.fwd_mw = 0;

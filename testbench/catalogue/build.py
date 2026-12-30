@@ -352,6 +352,10 @@ OVERRIDES: dict[str, dict] = {
     # T-A3-83 (A3.10 time base stops, spec 9686ae02) is an emulator row by its text (a fixture stopping the time base)
     "T-A3-83": {"target": "emulator", "also": [], "tx_part": False, "pending": [], "needs": ["console.log"],
                 "notes": ["blocked until emu's fixture that stops the time base (CYCCNTENA cleared at a chosen time)"]},
+    # T-A3-84 (an input that cannot be read, spec 877b8d44): the reference model's sensor.reader and sen2.set
+    "T-A3-84": {"target": "host", "also": [], "tx_part": False, "pending": [],
+                "needs": ["power.cycle", "rf.log", "sen2.set", "sensor.reader", "sensor.set"],
+                "notes": ["(a) to (c) and (e) on an unlocked model, (d) on a locked one; the other half a part"]},
     # T-A3-85 (a failed sensor reading, spec c40467b8): emu's adc.stall, keyed on emu-keys
     "T-A3-85": {"target": "emulator", "also": [], "tx_part": False, "pending": [],
                 "needs": ["adc.stall", "hw.observe", "hw.trace", "rf.log", "sensor.set"],

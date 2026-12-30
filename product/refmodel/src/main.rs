@@ -148,7 +148,7 @@ fn main() {
         }
     });
 
-    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "frame.fault", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "seq.set", "token.set", "rx.signal", "net.log", "flash.log", "net.drop"];
+    let mut fixtures = vec!["net.hosts", "power.cycle", "reset.wdt", "link.set", "hw.observe", "hw.trace", "hw.input", "state.dump", "key.log", "atu.sim", "net.inject", "time.wait", "time.advance", "trial.sim", "slot.corrupt", "log.corrupt", "flash.delay", "store.full", "reset.flags", "stop.sim", "vendor.install", "c3.lose", "cal.plant", "frame.fault", "build.prf3", "ch394.mac", "icmp.unreach", "sensor.set", "sensor.reader", "sen2.set", "pa.detector", "pa.observe", "rf.log", "duc.fifo", "seq.set", "token.set", "rx.signal", "net.log", "flash.log", "net.drop"];
     if cfg.f1_open {
         fixtures.push("installer.state");
     }
@@ -503,6 +503,53 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
                 // t_us: the model's clock when the value is in place; the next safety tick reads it (T-A3-02)
                 Ok(()) => ok(J::obj(vec![("t_us", J::Num(now as f64))])),
                 Err(e) => err(&e),
+            }
+        }
+        "sensor.reader" => {
+            // model only (T-A3-84): {failed: true} fails the sensor reader ADC1 ([HIS] HIS 85: forward, reflected, PA
+            // temperature, supply, current), detected at once (spec 32b32083); {failed: false} it reads again. The
+            // model's second reader (PA temperature sensors 1-3) does not fail
+            let failed = match args.get("failed") {
+                Some(J::Bool(b)) => *b,
+                _ => return err("sensor.reader: failed must be true or false"),
+            };
+            r.sensors.reader_failed = failed;
+            ok(J::obj(vec![("t_us", J::Num(now as f64)), ("failed", J::Bool(failed))]))
+        }
+        "sen2.set" => {
+            // model only (T-A3-84): the build's P-SEN-2 (a board value) in place of the simulated one, {entries: [[kind,
+            // index, read_us, response_us, detect_ms, low, high], ...]} (Table P-4, 0137), or {entries: null} back to
+            // the simulated value; an entry list that does not decode is refused
+            match args.get("entries") {
+                Some(J::Null) | None => {
+                    r.cfg.sen2 = None;
+                    ok(J::obj(vec![("entries", J::Null)]))
+                }
+                Some(J::Arr(es)) => {
+                    let mut v = vec![es.len() as u8];
+                    for e in es {
+                        let n: Vec<f64> = match e {
+                            J::Arr(xs) => xs.iter().filter_map(|x| x.as_f64()).collect(),
+                            _ => Vec::new(),
+                        };
+                        if n.len() != 7 {
+                            return err("sen2.set: each entry is [kind, index, read_us, response_us, detect_ms, low, high]");
+                        }
+                        v.extend_from_slice(&[n[0] as u8, n[1] as u8]);
+                        for x in &n[2..5] {
+                            v.extend_from_slice(&(*x as u32).to_be_bytes());
+                        }
+                        for x in &n[5..7] {
+                            v.extend_from_slice(&(*x as u16).to_be_bytes());
+                        }
+                    }
+                    if g7250_refmodel::encodings::sen2(&v).len() != es.len() {
+                        return err("sen2.set: the entries do not decode as P-SEN-2 (Table P-4)");
+                    }
+                    r.cfg.sen2 = Some(v);
+                    ok(J::obj(vec![("entries", J::Num(es.len() as f64))]))
+                }
+                _ => err("sen2.set: entries must be a list or null"),
             }
         }
         "rx.signal" => {

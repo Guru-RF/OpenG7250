@@ -224,7 +224,7 @@ fn sen2_with(extra: &[(u8, u8, u32)]) -> Vec<u8> {
 
 #[test]
 fn a_listed_sensor_the_model_does_not_read_is_missing_after_its_detection_time_282ebbfa() {
-    for (kind, index) in [(4u8, 0u8), (6, 0), (2, 1)] {
+    for (kind, index) in [(4u8, 0u8), (6, 0)] {
         let cfg = Config { calibrated: true, sen2: Some(sen2_with(&[(kind, index, 5_000)])), ..Config::default() };
         let mut r = Radio::new(cfg, 0);
         r.reset("power-on", None);
@@ -746,4 +746,120 @@ fn an_underflow_feeds_zeros_rf_counted_from_the_last_non_zero_sample_fed_a3_9a_6
     assert!(b.r.tx.keyed, "shorter than the underrun time: still keyed");
     b.at(3 * MS);
     assert_eq!(b.reg(reg::FAULT_CODE), code::RF_NOT_KEYED as u32, "t_blank after the FIFO ran dry");
+}
+
+#[test]
+fn the_second_readers_pa_temperatures_are_read_not_missing_t_a3_84() {
+    // T-A3-84 (e): PA temperature sensors 1-3 (kind 2, index 1-3) on the model's second reader are read, not missing
+    let cfg = Config { calibrated: true, sen2: Some(sen2_with(&[(2, 1, 5_000)])), ..Config::default() };
+    let mut r = Radio::new(cfg, 0);
+    r.reset("power-on", None);
+    r.sensors.set("pa_temp_mc", Some(25_000.0)).unwrap();
+    for t in [1u64, 2_000, 6_000, 10_000] {
+        r.tick(t * MS);
+    }
+    assert_eq!(r.read(reg::FAULT_CODE).unwrap(), 0, "read by the second reader: in range, never missing");
+}
+
+fn sen2_only(entries: &[(u8, u8)]) -> Vec<u8> {
+    let mut v = vec![entries.len() as u8];
+    for (k, i) in entries {
+        v.extend_from_slice(&[*k, *i]);
+        for x in [1_000u32, 2_000, 600_000] {
+            v.extend_from_slice(&x.to_be_bytes());
+        }
+        v.extend_from_slice(&0u16.to_be_bytes());
+        v.extend_from_slice(&4000u16.to_be_bytes());
+    }
+    v
+}
+
+const LIM_SENSOR: u32 = 9;
+
+#[test]
+fn a_failed_reader_unkeys_with_limit_sensor_and_every_row_it_serves_t_a3_84_a() {
+    // (a): keyed, ADC1 failed: unkey reason 4 with LIMIT_SENSOR, LIMIT_STATUS bits 16 + 9, + 2 and each row it serves
+    // (3, 4, 5, 6, 10); the PA temperature P-SEN-2 lists on it: SENSOR_IMPLAUSIBLE in the same tick, after the trip
+    let mut b = B::armed();
+    b.ptt(true);
+    assert!(b.r.tx.keyed);
+    b.r.sensors.reader_failed = true;
+    b.at(2 * MS);
+    assert!(!b.r.tx.keyed);
+    let ts = b.reg(reg::TX_STATE);
+    assert_eq!((ts >> 16 & 0xFF, ts >> 24), (unkey::LIMIT as u32, LIM_SENSOR), "reason 4, LIMIT_SENSOR, not LIMIT_SWR");
+    let ls = b.reg(reg::LIMIT_STATUS);
+    for n in [9u32, 2, 3, 4, 5, 6, 10] {
+        assert_eq!(ls >> (16 + n) & 1, 1, "LIMIT_STATUS bit 16 + {n}");
+    }
+    assert_eq!(b.reg(reg::FAULT_CODE), code::SENSOR_IMPLAUSIBLE as u32, "the listed PA temperature: detected at once");
+}
+
+#[test]
+fn a_failed_reader_refuses_the_next_key_unlatched_t_a3_84_ab() {
+    // (b): armed and unkeyed, the same failure: the next PTT edge does not key and is not latched. A P-SEN-2 with no
+    // sensor on ADC1 (the second reader's only), so no fault ends the arm
+    let mut b = B::armed();
+    b.r.cfg.sen2 = Some(sen2_only(&[(2, 1)]));
+    b.r.sensors.reader_failed = true;
+    b.at(5 * MS);
+    b.ptt(true);
+    assert!(!b.r.tx.keyed, "the next PTT edge does not key");
+    assert_eq!(b.reg(reg::FAULT_CODE), 0);
+    b.r.sensors.reader_failed = false;
+    b.at(100 * MS);
+    assert!(!b.r.tx.keyed, "not latched: the PTT held through the failure does not key once the reader reads");
+    b.ptt(false);
+    b.ptt(true);
+    assert!(b.r.tx.keyed, "a new PTT edge keys once the reader reads again");
+}
+
+#[test]
+fn the_supply_value_alone_unknown_unkeys_with_its_own_id_t_a3_84_c() {
+    // (c): keyed, the supply value alone unknown (missing), before P-SEN-2's detection time: reason 4 with id 5,
+    // LIMIT_STATUS bit 16 + 5 set and bit 16 + 9 clear
+    let mut b = B::armed();
+    b.ptt(true);
+    b.set("supply_mv", None);
+    b.at(2 * MS);
+    assert!(!b.r.tx.keyed);
+    let ts = b.reg(reg::TX_STATE);
+    assert_eq!((ts >> 16 & 0xFF, ts >> 24), (unkey::LIMIT as u32, limit::SUPPLY_VOLTAGE as u32));
+    let ls = b.reg(reg::LIMIT_STATUS);
+    assert_eq!((ls >> (16 + 5) & 1, ls >> (16 + 9) & 1), (1, 0));
+    assert_eq!(b.reg(reg::FAULT_CODE), 0, "the supply is not listed, and before any detection time");
+}
+
+#[test]
+fn uncalibrated_unknown_values_trip_nothing_t_a3_84_d() {
+    // (d): tx bit 4 = 0, values unknown for want of calibration only: no trip from this rule
+    let mut r = Radio::new(Config { calibrated: false, ..Config::default() }, 0);
+    r.reset("power-on", None);
+    for t in [1u64, 100, 1_000] {
+        r.tick(t * MS);
+    }
+    assert_eq!((r.read(reg::LIMIT_STATUS).unwrap() >> 16, r.read(reg::FAULT_CODE).unwrap()), (0, 0));
+}
+
+#[test]
+fn a_failed_reader_none_of_whose_sensors_is_listed_trips_alone_t_a3_84_e() {
+    // (e): keyed, ADC1 failed with P-SEN-2 listing only the second reader's sensor: reason 4 with LIMIT_SENSOR, bit
+    // 16 + 9, no SENSOR_IMPLAUSIBLE and no fault; the next key refused; once it reads again a new edge keys (no reset)
+    let mut b = B::armed();
+    b.r.cfg.sen2 = Some(sen2_only(&[(2, 1)]));
+    b.ptt(true);
+    assert!(b.r.tx.keyed);
+    b.r.sensors.reader_failed = true;
+    b.at(2 * MS);
+    let ts = b.reg(reg::TX_STATE);
+    assert_eq!((ts & 1, ts >> 16 & 0xFF, ts >> 24), (0, unkey::LIMIT as u32, LIM_SENSOR));
+    assert_eq!(b.reg(reg::LIMIT_STATUS) >> (16 + 9) & 1, 1);
+    assert_eq!((b.reg(reg::FAULT_CODE), b.reg(reg::SAFETY_STATE)), (0, 0), "no SENSOR_IMPLAUSIBLE, no fault");
+    b.ptt(false);
+    b.ptt(true);
+    assert!(!b.r.tx.keyed, "refused while the reader stays failed");
+    b.r.sensors.reader_failed = false;
+    b.ptt(false);
+    b.ptt(true);
+    assert!(b.r.tx.keyed, "the model's form: a new PTT edge keys once the reader reads, no reset");
 }
