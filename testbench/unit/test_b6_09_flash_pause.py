@@ -115,9 +115,21 @@ class StartedWhileArmed(unittest.TestCase):
                         {"op": "erase", "sector": 3, "t_us": 2_000_000, "t_end_us": 2_100_000}])
         self.assertTrue(ch[0]["ok"], ch)
 
-    def test_nothing_without_the_window_or_log(self):
-        self.assertEqual(self.run_([ERASE6], t_a=None), [])
+    def test_nothing_without_the_log_a_part_without_the_window(self):
+        """Gate 560 N2: flash.log offered and a window time not read is a part, no pass, never a silent pass."""
         self.assertEqual(self.run_([ERASE6], fixtures=()), [])
+        for t_a, t_b in ((None, 3_000_000), (1_000_000, None)):
+            from unittest import mock
+            c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": ["flash.log"]})
+            with mock.patch("testbench.t_flash.flog", lambda ctx, first=0: [ERASE6]):
+                R.work_started_while_armed(c, "192 ksps, armed", t_a, t_b)
+            self.assertEqual(c.checks, [])
+            self.assertTrue(c.no_pass)
+            self.assertIn("breach window not read", c.parts[0])
+
+    def test_the_resolution_named(self):
+        """Gate 560 N1: about one management round trip at each edge unjudged, named in the check's text."""
+        self.assertIn("one management round trip unjudged at each edge", self.run_([])[0]["name"])
 
     def test_program_fail_closed(self):
         """Gate 559 F1: a program counts if [t_us - 1 ms, t_us] meets the window; 'possibly' where not wholly in it."""

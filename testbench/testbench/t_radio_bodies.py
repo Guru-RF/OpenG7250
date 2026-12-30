@@ -1599,14 +1599,23 @@ def work_started_while_armed(ctx, label: str, t_a, t_b) -> None:
     disarm_before_stop; it encloses the loss window flash_work_gaps uses). A judged check: no store erase starting in
     it (t_us, exact); no store program whose possible start [t_us - PROGRAM_LEAD_US, t_us] meets it (fail-closed:
     'start possibly inside' where the interval is not wholly in it). Work begun before the window and only overlapping
-    it is not judged here. Without flash.log or the window's times, nothing."""
-    if "flash.log" not in ctx.endpoint.get("fixtures", []) or t_a is None or t_b is None:
+    it is not judged here. Without flash.log, nothing; with flash.log and a window time not read (no hw.observe, or a
+    failed read), a part, no pass (gate 560 N2). The window's resolution (gate 560 N1): about one management round trip
+    at each edge stays unjudged (the arm lands before armed_at's answer, the disarm after its request), named once in
+    the check's text."""
+    if "flash.log" not in ctx.endpoint.get("fixtures", []):
+        return
+    if t_a is None or t_b is None:
+        ctx.part(f"{label}: no store flash work started while armed or keyed (B2.3): breach window not read "
+                 f"(hw.observe t_us at the arm {t_a}, at the disarm {t_b}), not judged")
+        ctx.no_pass = True
         return
     from .t_flash import flog
     started = [(lab + ("" if t_a <= lo and hi <= t_b else " (start possibly inside)"))
                for lo, hi, lab in store_starts(flog(ctx, 0)) if hi >= t_a and lo <= t_b]
     ctx.check(f"{label}: no store flash work started while armed or keyed (B2.3; flash.log against the armed window "
-              f"{t_a}..{t_b} us, from the arm to the disarm)", not started,
+              f"{t_a}..{t_b} us, from the arm to the disarm; resolution about one management round trip unjudged at "
+              "each edge)", not started,
               f"{len(started)} started: {', '.join(started[:3])}" if started else "none started")
 
 
