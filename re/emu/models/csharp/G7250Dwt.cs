@@ -33,6 +33,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public G7250Dwt(IMachine machine)
         {
             this.machine = machine;
+            if(!syncedTime) EnsureSyncHook();   // the sync point from the first sync on, before the first read
         }
 
         public long Size { get { return 0x1000; } }
@@ -62,6 +63,53 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private static readonly bool syncedTime = Environment.GetEnvironmentVariable("G7250_TIM_SYNCED_CNT") == "1";
         private System.Reflection.PropertyInfo instrProp, mipsProp; private bool propsLooked;
         private double coreBase = double.MaxValue, coreMips;
+
+        // the core time's base at every time sync (2026-12-30, the coordinator: tim6_test's TIM6 read 12 us ahead of TIM2 in
+        // one pair, with a base each instance built from its own reads): the time source's SyncHook records the core's executed
+        // instruction count and the synced time at the sync point, so every timer and the DWT model start from the same
+        // sync point; the core's time at a read is that time plus (instructions since) / MIPS. Without the hook (or
+        // before its first call, or across a core clock change) the lowest (instructions - MIPS x synced) seen, as before.
+        private readonly object syncLock = new object();
+        private double syncIns, syncUs, syncMips;
+        private bool syncValid, syncHookTried;
+        private void EnsureSyncHook()
+        {
+            if(syncHookTried) return;
+            syncHookTried = true;
+            try
+            {
+                object ts = machine.LocalTimeSource;
+                var ev = ts.GetType().GetEvent("SyncHook");
+                var mi = GetType().GetMethod("OnTimeSync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if(ev != null && mi != null) ev.AddEventHandler(ts, Delegate.CreateDelegate(ev.EventHandlerType, this, mi));
+            }
+            catch(Exception) { }
+        }
+        private void OnTimeSync(TimeInterval interval)
+        {
+            try
+            {
+                foreach(var c in machine.SystemBus.GetCPUs())
+                {
+                    if(!propsLooked) { propsLooked = true; instrProp = c.GetType().GetProperty("ExecutedInstructions"); mipsProp = c.GetType().GetProperty("PerformanceInMips"); }
+                    if(instrProp == null || mipsProp == null) return;
+                    double ins = Convert.ToDouble(instrProp.GetValue(c)), mips = Convert.ToDouble(mipsProp.GetValue(c));
+                    double t = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
+                    lock(syncLock) { syncIns = ins; syncUs = t; syncMips = mips; syncValid = mips > 0; }
+                    return;
+                }
+            }
+            catch(Exception) { }
+        }
+        // the core's time in us from the last sync point, or -1 if not known
+        private double SyncCoreUs(double ins, double mips)
+        {
+            lock(syncLock)
+            {
+                if(!syncValid || mips != syncMips || ins < syncIns) return -1;
+                return syncUs + (ins - syncIns) / mips;
+            }
+        }
         private double NowUs()
         {
             double synced = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
@@ -77,9 +125,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                         if(mips > 0)
                         {
                             if(mips != coreMips) { coreMips = mips; coreBase = double.MaxValue; }
+                            EnsureSyncHook();
                             double off = ins - mips * synced;
                             if(off < coreBase) coreBase = off;
-                            double core = (ins - coreBase) / mips;
+                            double core = SyncCoreUs(ins, mips);
+                            if(core < 0) core = (ins - coreBase) / mips;
                             if(core > synced) synced = core;
                         }
                     }

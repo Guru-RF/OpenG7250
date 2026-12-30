@@ -58,7 +58,7 @@ b = type("B", (), {})()
 for k, v in (("radio_ip", "169.254.109.173"), ("netmask", "255.255.0.0"), ("hosts", []), ("directed", "x"), ("base", 10000), ("former_ip", None)):
     setattr(b, k, v)
 ep = benchnet.Bridge.endpoint(b, 1, ["hw.observe"])
-print(json.dumps([ep.get("emulator"), ep.get("time_scale"), "model" in ep]))
+print(json.dumps([{k: v for k, v in (ep.get("emulator") or {}).items() if k != "core_time_reads"} or None, ep.get("time_scale"), "model" in ep]))
 '''
 
 

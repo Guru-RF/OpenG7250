@@ -98,10 +98,15 @@ here: both are the synced time) seemed to work under hooks and did nothing witho
 them. The core's executed instruction count moves per instruction (a read log over
 2 ms: five TIM6 reads of one entry at instructions 63570506 to 63571290, all at the
 same synced time; between two syncs 14.5 us apart the count rose by 927, 64 a us).
-Since then the core's time at a read is (instructions - base) / MIPS, never below
-the synced time, with base the lowest (instructions - MIPS x synced time) seen so far
-(a WFI's skipped time lowers it at the next read; a change of the core clock starts
-it again). A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
+Since then the core's time at a read is the last sync point's time plus the
+instructions executed since it, divided by MIPS, never below the synced time. Every
+timer and the DWT model take the sync point from the time source's own sync hook (the
+instruction count and the synced time at each sync), so they all start from the same
+point (2026-12-30: a base each instance kept from its own reads put a rarely read
+TIM6 12 us ahead of TIM2 in tim6_test; with the sync point every pair agrees, and
+TIM2's lead is 9.6 us mean, 20.8 us at most, under the 100 us quantum). Before the
+first sync, or across a core clock change, the lowest (instructions - MIPS x synced
+time) the instance has seen is the fallback. A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
 clock source, in kernel clocks, to the synced count and holds the result below the
 next event, so a read never shows a wrap or a match whose event has not run and CNT
 and SR agree; the events, their times and every register write keep the synced

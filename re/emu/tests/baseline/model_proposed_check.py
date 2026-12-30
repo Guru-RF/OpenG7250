@@ -33,7 +33,7 @@ b = type("B", (), {})()
 for k, v in (("radio_ip", "169.254.109.173"), ("netmask", "255.255.0.0"), ("hosts", []), ("directed", "x"), ("base", 10000), ("former_ip", None)):
     setattr(b, k, v)
 ep = benchnet.Bridge.endpoint(b, 1, ["hw.observe"])
-print(json.dumps([ep.get("emulator"), "model" in ep, "hw.observe" in ep.get("fixtures", []) and "model" not in ep]))
+print(json.dumps([{k: v for k, v in (ep.get("emulator") or {}).items() if k != "core_time_reads"} or None, "model" in ep, "hw.observe" in ep.get("fixtures", []) and "model" not in ep]))
 '''
 for val, want, what in ((None, '[null, false, true]',
                          "without G7250_MODEL_PROPOSED: no emulator block, no model, read as an emulator"),
@@ -52,7 +52,7 @@ for k, v in (("radio_ip", "169.254.109.173"), ("netmask", "255.255.0.0"), ("host
     setattr(b, k, v)
 try:
     ep = benchnet.Bridge.endpoint(b, 1, ["hw.observe"])
-    print(json.dumps([ep.get("emulator"), "model" in ep]))
+    print(json.dumps([{k: v for k, v in (ep.get("emulator") or {}).items() if k != "core_time_reads"} or None, "model" in ep]))
 except ValueError as ex:
     print("refused")
 '''
@@ -81,7 +81,7 @@ for k, v in (("radio_ip", "169.254.109.173"), ("netmask", "255.255.0.0"), ("host
 try:
     b.build_prf3 = benchnet.build_prf3(sys.argv[1] if len(sys.argv) > 1 else None)
     ep = benchnet.Bridge.endpoint(b, 1, ["hw.observe"])
-    print(json.dumps([ep.get("emulator"), "model" in ep]))
+    print(json.dumps([{k: v for k, v in (ep.get("emulator") or {}).items() if k != "core_time_reads"} or None, "model" in ep]))
 except ValueError as ex:
     print("refused")
 '''
