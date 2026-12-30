@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-84 (f) new, gate review 591 N1 (no new id): a sensor that feeds several rows, on the
+  reference model: keyed, forward power alone unknown before the detection time: reason 4 with id 2,
+  4 or 10, `LIMIT_STATUS` bits 18, 20 and 26 set, bit 25 clear.
 - Above Table A3-2, gate review 590 N1: a single sensor's value unknown for another reason unkeys
   with the limit id of any one of the rows it feeds (forward power feeds 2, 4 and 10; the reference
   model takes the lowest), with `LIMIT_STATUS` bit 16 + *n* set for every row it feeds; was "that
