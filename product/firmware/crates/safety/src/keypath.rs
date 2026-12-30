@@ -2710,6 +2710,56 @@ mod tests {
     /// called with the floor ms of its own time (check_ticked's crate::now_ms()), ticks every
     /// SAFETY_TICK_DUE_US (2 ms) at any phase, up to 5 ms apart. Real times in us: the unkey never
     /// comes at or before KT after the read, and always by KT + 10 ms.
+    /// Gate's (3) on the stamp fix: a host model of read_1027's stamp against the arrival. A
+    /// check starts (hp_may_read) at `c`; the chip is busy until `c + wait` (a kept 1029 BDMA
+    /// read, about 800 us, or a deferred status send, about 60 us, or a preemption by the DRDY
+    /// vector, up to 750 us); Sn_RX_RSR is read then, and a datagram that arrived at `a` before
+    /// that read is found. The board's stamp is taken right after it, `c + wait + rsr`; the old
+    /// one was `c`, before the wait. Over arrival phases inside the wait and tick phases within
+    /// the ms: with the board's stamp, never at or before KT after the arrival and always by KT +
+    /// 10 ms; with the old stamp, early at some phase (the f82g case).
+    #[test]
+    fn the_1027_stamp_after_rsr_never_unkeys_before_kt_after_the_arrival_f82g() {
+        const RSR_US: u64 = 6;
+        let unkey_after = |stamp_us: u64, arrival_us: u64, kt: u32, tick_phase_us: u64| -> u64 {
+            let (mut tx, mut k, mut rf) = path();
+            k.on_high_priority(ptt(true), stamp_us / 1_000, &mut tx, &ctx(), &mut rf);
+            let mut t = stamp_us + tick_phase_us;
+            loop {
+                k.tick(t / 1_000, kt, 300_000, &mut tx, &mut rf);
+                if k.keyed().is_none() {
+                    return t - arrival_us;
+                }
+                t += 2_000;
+            }
+        };
+        for kt in [100u32, 500] {
+            for wait_us in [60u64, 750, 800] {
+                for check_phase_us in (0..1_000u64).step_by(41) {
+                    let c = 9_000_000 + check_phase_us;
+                    // The datagram arrives during the wait (or just before the RSR read).
+                    for into_wait_us in [1u64, wait_us / 2, wait_us] {
+                        let a = c + into_wait_us;
+                        let stamp = c + wait_us + RSR_US;
+                        assert!(stamp >= a, "the stamp never precedes the arrival");
+                        for tick_phase_us in [0u64, 333, 999, 1_000, 1_999] {
+                            let after = unkey_after(stamp, a, kt, tick_phase_us);
+                            assert!(after > kt as u64 * 1_000, "KT {kt}: {after} us after the arrival (wait {wait_us}, phase {check_phase_us})");
+                            assert!(after <= (kt as u64 + 10) * 1_000, "KT {kt}: {after} us, past KT + 10 ms");
+                        }
+                    }
+                }
+            }
+        }
+        // The old stamp (before the wait), the f82g shape: the check at .950 of a ms, the datagram
+        // in at 800 us into the wait, a tick on the ms edge KT + 1 ms after the check's ms: the
+        // unkey 99.25 ms after the arrival at KT 100, 0.75 ms early. The board's stamp, the same
+        // ticks: on time.
+        let (c, a) = (9_000_950u64, 9_001_750u64);
+        assert_eq!(unkey_after(c, a, 100, 50), 99_250, "the old stamp: early");
+        assert!(unkey_after(c + 800 + RSR_US, a, 100, 50) > 100_000, "the stamp after RSR: never early");
+    }
+
     #[test]
     fn keyed_timeout_never_before_kt_after_the_read_at_any_phase_and_by_kt_plus_10_ms() {
         for kt in [100u32, 500] {

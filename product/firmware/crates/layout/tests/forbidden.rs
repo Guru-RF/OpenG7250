@@ -4055,6 +4055,22 @@ fn the_sample_missing_mask_is_all_or_nothing_c_n1() {
     assert_eq!(setters, 1, "Sample::missing set in one place");
 }
 
+/// The 1027 arrival stamp (B10.5, the keyed timeout from the packet's arrival; emu's f82g on
+/// 040ac513, 0.7 ms early at KT 100): read_1027 stamps each datagram right after Sn_RX_RSR shows
+/// it (rx_pending of socket 1027), never before, and hands that stamp to the key path (p2.cnc),
+/// whose last_hp_ms the keyed timeout, the CWX cap and the backstop's HP stamp count from.
+#[test]
+fn the_1027_stamp_is_taken_after_sn_rx_rsr_shows_the_datagram_f82g() {
+    let net = board_code("app/src/net.rs");
+    let r = fn_body(&net, "fnread_1027(");
+    let order = "if!hp_may_read(chip,p2){break;}if!chip.rx_pending(1<<crate::p2::S1027).is_ok_and(|m|m!=0){break;}lett=crate::now();";
+    assert_eq!(r.matches(order).count(), 1, "the stamp right after RSR shows the datagram");
+    assert_eq!(r.matches("lett=crate::now();").count(), 1, "one stamp in the read loop");
+    assert!(r.contains("p2.cnc(chip,(d.src_ip,d.src_port),g7250_radio::session::CnC::HighPriority,&rx[..d.len],t.as_millis());"), "that stamp to the key path");
+    let i = r.find(order).unwrap();
+    assert!(r[..i].matches("chip.udp_recv_tail(").count() == 0, "no read before the stamp");
+}
+
 /// The ADC1 waits (telemetry.rs `wait`: calibration, ready, every conversion) test their
 /// condition once more after the bound (g7250_radio::telemetry::bounded_wait, host-tested): a
 /// preemption past the bound is not a failed conversion, so EXTI15_10's load cannot mark ADC1

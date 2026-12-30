@@ -590,6 +590,18 @@ fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut
         if !hp_may_read(chip, p2) {
             break;
         }
+        // The arrival's stamp (B10.5: the keyed timeout counts from the packet's arrival, spec
+        // c2232be0; T-A3-81): taken right after Sn_RX_RSR shows the datagram, the earliest moment
+        // the firmware knows it is there, never before it. Taken before the read, as it was, an
+        // interrupt or a bus wait between the stamp and the read (EXTI15_10 up to DL1's 750 us,
+        // the bus for the transfer before it) let a datagram that arrived meanwhile carry a time
+        // from before its arrival: the keyed timeout 0.7 ms early (emu's f82g on 040ac513, KT
+        // 100). Late side: the stamp follows the arrival by at most the wait before this read
+        // and the RSR read itself (about 0.8 ms worst, behind a 1029 datagram's transfer), with
+        // the preemption on top, well inside KT + 10 ms.
+        if !chip.rx_pending(1 << crate::p2::S1027).is_ok_and(|m| m != 0) {
+            break;
+        }
         let t = crate::now();
         let want = g7250_radio::session::HP_BYTES_USED.min(rx.len());
         // Byte 1443 alone once P-RF-4 is set (session::HP_TAIL; 0101), not the bytes between.
@@ -608,8 +620,7 @@ fn read_1027(chip: &mut Chip, p2: &mut crate::p2::P2, rx: &mut [u8], hp_rx: &mut
             rx[tail_at] = tail[0];
         }
         *hp_rx += 1;
-        // Stamped at the check that found the packet held (`t`, before its read), not after the
-        // read: the keyed timeout counts from its arrival (B10.5, spec c2232be0; T-A3-81).
+        // Stamped at `t`, right after Sn_RX_RSR showed it (above), not after the whole read.
         p2.cnc(chip, (d.src_ip, d.src_port), g7250_radio::session::CnC::HighPriority, &rx[..d.len], t.as_millis());
         step(steps, 2, t);
         any = true;
