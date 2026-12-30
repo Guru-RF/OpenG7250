@@ -207,6 +207,52 @@ SENSOR_VALID = 0x0307  # RO, bit n as record telemetry bit n (B8.2)
 P_MIN_MW = 1_000  # Table P-3's P_min: SWR evaluated only above it (TLM_SWR 0 at or under it, or with a power invalid)
 
 
+SWR_INACTIVE = "precondition: SWR row not active"
+
+
+def swr_row_active(s2, sv, tlm_swr, fwd_mw: int) -> tuple[bool, str]:
+    """fw-m4 (30 Dec): the image's SWR row compares only when (1) a P-PWR-2 SWR row is in force (LIMIT_SWR reads
+    the S2 in force, 0 until the build holds S2: Table B8-2), (2) the P-SEN-1 laws give forward and reverse power
+    (SENSOR_VALID bits 0 and 1), (3) the forward power is strictly above P_min (the word sent, and TLM_SWR non-zero:
+    the image evaluated SWR, 0 at or under P_min or with a power invalid), (4) keyed (the caller's). (ok, detail)."""
+    why = []
+    if not s2:
+        why.append(f"(1) no P-PWR-2 SWR row in force (LIMIT_SWR {s2})")
+    if sv is None or not (sv & 1 and sv >> 1 & 1):
+        why.append(f"(2) SENSOR_VALID {None if sv is None else hex(sv)}: forward and reverse power not both valid "
+                   "(P-SEN-1 law pending)")
+    if fwd_mw <= P_MIN_MW:
+        why.append(f"(3) forward sent {fwd_mw} mW, not above P_min {P_MIN_MW} mW")
+    if not tlm_swr:
+        why.append(f"(3) TLM_SWR {tlm_swr}: the image did not evaluate SWR (forward at or under P_min, or a power "
+                   "invalid)")
+    detail = f"LIMIT_SWR {s2}, SENSOR_VALID {None if sv is None else hex(sv)}, TLM_SWR {tlm_swr}, forward {fwd_mw} mW"
+    return not why, ("; ".join(why) + "; " if why else "") + detail
+
+
+def swr_s2_in_force(h):
+    """LIMIT_SWR as a non-owner reads it (the S2 in force; 0 until the build holds S2)."""
+    from .t_atu import read
+    from .p2 import LIMIT_SWR
+    return read(h, LIMIT_SWR)
+
+
+def swr_precondition(ctx, h, fwd_mw: int, s2, gap=None) -> tuple[bool, str]:
+    """Keyed, with the forward word in place and no reverse yet: SENSOR_VALID, TLM_SWR and LIMIT_STATUS read (gap()
+    between the reads keeps the High Priority packets going), judged by swr_row_active with s2 (swr_s2_in_force, read
+    before); LIMIT_STATUS named."""
+    from .t_atu import read
+    from .t_b9 import TLM_SWR
+    from .t_a3_81 import LIMIT_STATUS
+    out = []
+    for a in (SENSOR_VALID, TLM_SWR, LIMIT_STATUS):
+        out.append(read(h, a))
+        if gap:
+            gap()
+    ok, d = swr_row_active(s2, out[0], out[1], fwd_mw)
+    return ok, f"{d}, LIMIT_STATUS {out[2]} (before the reverse word)"
+
+
 def cap_readings(ctx, h, label: str) -> None:
     """fw-m4 (28 Dec): what the image read while SWR 2.5 was sent (information): TX_STATE bit 2 (REDUCE), LIMIT_STATUS
     bit 2 (SWR, limit id 2), TLM_SWR as the image read it (x1000; 0 lawfully at or under P_min or with a power invalid,

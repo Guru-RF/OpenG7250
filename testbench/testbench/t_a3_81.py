@@ -709,6 +709,26 @@ def trip_wait_us(trips: list[int], now_us: int) -> int:
     return trips[-2] + TRIP_WINDOW_US + TRIP_MARGIN_US - now_us if len(trips) >= 2 else 0
 
 
+def swr_probe(ctx, s: Session) -> tuple[bool, str]:
+    """Before (b) and (c) (fw-m4, 30 Dec): the SWR row's preconditions (t_m3_caps.swr_row_active): LIMIT_SWR read
+    unkeyed, then keyed with the forward word FWD_MW and no reverse, SENSOR_VALID, TLM_SWR and LIMIT_STATUS; the
+    injections cleared and unkeyed after. A key not confirmed: (False, named)."""
+    from .t_m3_caps import swr_precondition, swr_s2_in_force
+    s.ptt(False)
+    s2 = swr_s2_in_force(s.h)
+    s.keepalives(True)
+    clear_swr(ctx)
+    try:
+        if not s.key():
+            return False, f"(4) the probe's key not confirmed; LIMIT_SWR {s2}"
+        sensors(ctx, fwd_power_mw=FWD_MW)
+        wait_ms(ctx, 30)
+        return swr_precondition(ctx, s.h, FWD_MW, s2)
+    finally:
+        clear_swr(ctx)
+        s.ptt(False)
+
+
 def run_swr(ctx, s: Session, rng, rev_mw: int, paced: bool = False, keylog: bool = False) -> list[dict]:
     """(b)'s or (c)'s trials: no reverse power at the key; after the key is confirmed the forward power, then at a
     random phase the reverse power (the emulator applies a sensor.set at once: the injection time is the call's radio
@@ -805,7 +825,12 @@ def t_a3_81(ctx: Ctx):
                     ctx.part("(a) the keyed timeout's time from the last packet: needs key.log or net.log (the "
                              "packet's arrival)")
                 s.o.write([(KEYED_TIMEOUT, 500)])
-                if holds_while_keyed(ctx):
+                swr_ok, swr_d = swr_probe(ctx, s) if holds_while_keyed(ctx) else (True, "")
+                if not swr_ok:  # fw-m4 (30 Dec): a row that cannot trip is a part, not a missed trip
+                    from .t_m3_caps import SWR_INACTIVE
+                    ctx.part(f"(b) and (c): {SWR_INACTIVE}: {swr_d}")
+                    ctx.no_pass = True
+                elif holds_while_keyed(ctx):
                     unkeys = run_swr(ctx, s, rng, REV_OVER_S2_MW, paced=True, keylog=keylog)
                     key_info(ctx, s, "[(b) above S2]", unkeys)
                     s.recover("before (c)")

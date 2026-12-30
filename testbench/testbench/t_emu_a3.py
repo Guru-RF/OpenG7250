@@ -622,6 +622,8 @@ def t_a3_e04(ctx: Ctx):
             o.hp = dict(duc0_hz=F_TX, drive=255)
             o.setup(CLASS_SSB)
             o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
+            from .t_m3_caps import SWR_INACTIVE, swr_precondition, swr_s2_in_force
+            s2 = swr_s2_in_force(h)  # the SWR row's (1), unkeyed (fw-m4, 30 Dec)
             # non-zero DUC I&Q for the whole keyed spell, as a PTT SSB host feeds it (fw-m3, 15 Dec, ek35: with no
             # samples commanding RF, the SWR injection's forward reading above P_rf_off was 'RF while not keyed' from
             # t_blank after the key, fault 10, A3.9a item 6; the second key then refused, arm dropped)
@@ -633,12 +635,22 @@ def t_a3_e04(ctx: Ctx):
             # keyed at each key (fw-m3, 15 Dec, ek35: drive 0 at all steps): tells 'not keyed' from 'keyed at drive 0';
             # every High Priority packet of this row carries drive 255 (byte 345, Owner.hp)
             ctx.eq("keyed at the first key, drive 255 sent (TX_STATE bit 0)", (read(h, TX_STATE) or 0) & 1, 1)
+            # fw-m4 (30 Dec): the SWR row compares only with S2 in force, the power laws valid, forward above P_min,
+            # keyed: read with the forward word alone first; not active, the two SWR steps a part, not a missed cap
+            sensor(fwd_power_mw=SWR_25["fwd_power_mw"])
+            o.idle(0.05)
+            swr_ok, swr_d = swr_precondition(ctx, h, SWR_25["fwd_power_mw"], s2, gap=lambda: o.idle(0.01))
+            ctx.check("information (not judged): the SWR row's preconditions before SWR 2.5", True, swr_d)
             sensor(**SWR_25)
             o.idle(0.2)
-            steps.append(("SWR 2.5 while keyed: capped at P_swr", now_us(ctx), "cap"))
+            steps.append(("SWR 2.5 while keyed: capped at P_swr", now_us(ctx), "cap" if swr_ok else "inactive"))
             sensor(rev_power_mw=0)
             o.idle(0.2)
-            steps.append(("SWR back to 1 in the same transmission: the cap held", now_us(ctx), "cap"))
+            steps.append(("SWR back to 1 in the same transmission: the cap held", now_us(ctx),
+                          "cap" if swr_ok else "inactive"))
+            if not swr_ok:
+                ctx.part(f"SWR 2.5 while keyed: {SWR_INACTIVE}: {swr_d}")
+                ctx.no_pass = True
             o.set(ptt=False)
             # the unkey's sequence (t_rf_off, SEND released, T/R, t_settle) runs out in radio time before the next
             # PTT edge: an edge during it is refused, not latched (A3.1a, A3.9a item 3; fw-m3, 14 Dec, ek32: the
@@ -668,6 +680,8 @@ def t_a3_e04(ctx: Ctx):
     ev = load(ctx.trace_file)
     for label, t, want in steps:
         c = code_at(ev, t)
+        if want == "inactive":  # the SWR row not active (a part above): not judged
+            continue
         if want == "cap":
             ctx.check(f"{label}: the drive DAC code at most {cap} (P-PWR-1's map of 50 W)", c is not None and 0 < c <= cap,
                       f"code {c}")

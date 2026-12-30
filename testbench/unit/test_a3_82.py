@@ -200,11 +200,22 @@ class Row(unittest.TestCase):
         with mock.patch.object(S, "stall_cycles", lambda c_, case, kt, rng, n, label: got.append((case, kt, n))), \
                 mock.patch.object(S, "idle_cases", lambda c_, kt, rng, n, label: got.append(("idle", kt, n))), \
                 mock.patch.object(S, "clear_case", lambda c_, kt, label: got.append(("c", kt))), \
-                mock.patch.object(S, "duty_case", lambda c_, kt, rng, label: got.append(("f", kt))):
+                mock.patch.object(S, "duty_case", lambda c_, kt, rng, label: got.append(("f", kt))), \
+                mock.patch.object(S, "Host", lambda net: mock.MagicMock()), \
+                mock.patch("testbench.t_emu_a3.tx_path", lambda c_, h: got.append("tx_path") or True):
             S.t_a3_82(c)
-        self.assertEqual(got, [("a", 500, 2), ("b", 500, 2), ("c", 500), ("hang", 500, 2), ("idle", 500, 2),
+        self.assertEqual(got, ["tx_path", ("a", 500, 2), ("b", 500, 2), ("c", 500), ("hang", 500, 2), ("idle", 500, 2),
                                ("e", 500, 2), ("f", 500), ("a", 100, 2), ("b", 100, 2), ("c", 100), ("hang", 100, 2),
                                ("idle", 100, 2), ("e", 100, 2), ("f", 100)])
+        got.clear()
+        c = ctx(a3_82_cases="f")
+        with mock.patch.object(S, "duty_case", lambda c_, kt, rng, label: got.append(("f", kt))), \
+                mock.patch.object(S, "Host", lambda net: mock.MagicMock()), \
+                mock.patch("testbench.t_emu_a3.tx_path", lambda c_, h: False):
+            S.t_a3_82(c)
+        self.assertEqual(got, [], "TX locked and no set taken: (f) not run")
+        self.assertTrue(c.no_pass)
+        self.assertTrue(all("TX locked" in p for p in c.parts), c.parts)
         got.clear()
         with mock.patch.object(S, "stall_cycles", lambda c_, case, kt, rng, n, label: got.append(case)):
             S.t_a3_82(ctx(a3_82_cases="a"))
@@ -434,6 +445,46 @@ class DutyPoints(unittest.TestCase):
         self.assertIn("no RF off before", d)
         self.assertTrue(S.trip_point([{"kind": "rf", "t_us": 8_000, "value": 0}], 1_000, [], t_reset=31_000)[0])
         self.assertIsNone(S.trip_point([], None, [], t_reset=31_000, rf_on=False)[0])
+
+    def test_swr_row_active(self):
+        """fw-m4, 30 Dec: the image's SWR row compares only with (1) S2 in force, (2) forward and reverse valid,
+        (3) forward above P_min; each missing one named."""
+        from testbench.t_m3_caps import swr_row_active
+        self.assertTrue(swr_row_active(3000, 0b11, 1000, 10_000)[0])
+        for args, why in (((0, 0b11, 1000, 10_000), "(1)"), ((None, 0b11, 1000, 10_000), "(1)"),
+                          ((3000, 0b01, 1000, 10_000), "(2)"), ((3000, None, 1000, 10_000), "(2)"),
+                          ((3000, 0b11, 1000, 1_000), "(3) forward sent"), ((3000, 0b11, 0, 10_000), "(3) TLM_SWR")):
+            ok, d = swr_row_active(*args)
+            self.assertFalse(ok, args)
+            self.assertIn(why, d)
+
+    def test_f_takes_a_calibration_set(self):
+        """(f): tx_path first (tb's simulated set written where TX is locked); without it (f) a part, not run."""
+        import inspect
+        src = inspect.getsource(S.t_a3_82)
+        self.assertLess(src.index("cal = tx_path(ctx, h)"), src.index("for kt in KT_MS:"))
+        self.assertLess(src.index('elif case == "f" and not cal:'), src.index('elif case == "f":\n'))
+
+    def test_swr_precondition_wiring(self):
+        """(f): S2 read before the key; the forward word, then the preconditions, then the reverse word only when
+        active; not active, the trip a part named 'precondition: SWR row not active', never a missed trip."""
+        import inspect
+        src = inspect.getsource(S.duty_case)
+        self.assertLess(src.index("s2 = swr_s2_in_force(h)"), src.index("p.o.set(ptt=True)"))
+        i = [src.index(k) for k in ("injected(ctx, SWR_FWD[0]", "swr_pre = swr_precondition(ctx, h, SWR_FWD[1], s2",
+                                    "if swr_pre[0]:", "injected(ctx, SWR_TRIP[0]")]
+        self.assertEqual(i, sorted(i))
+        self.assertIn('ok, d = None, f"{SWR_INACTIVE}: {swr_pre[1]}"', src)
+        from testbench.t_m3_caps import SWR_INACTIVE
+        self.assertEqual(SWR_INACTIVE, "precondition: SWR row not active")
+        from testbench import t_a3_81
+        src = inspect.getsource(t_a3_81.t_a3_81)
+        self.assertLess(src.index("swr_probe(ctx, s)"), src.index("unkeys = run_swr("))
+        self.assertIn('ctx.part(f"(b) and (c): {SWR_INACTIVE}: {swr_d}")', src)
+        src = inspect.getsource(t_a3_81.swr_probe)
+        self.assertLess(src.index("s2 = swr_s2_in_force(s.h)"), src.index("s.key()"))
+        self.assertLess(src.index("sensors(ctx, fwd_power_mw=FWD_MW)"), src.index("swr_precondition("))
+        self.assertNotIn("rev_power_mw", src)
 
     def test_kt_reference_netlog_last_hp_send(self):
         """emu on f82g: the keyed timeout from net.log's last High Priority send acted on (48.040480 s), not the

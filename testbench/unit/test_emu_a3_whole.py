@@ -341,12 +341,26 @@ class T_A3_72_Caps(unittest.TestCase):
                 mock.patch("testbench.t_m3_atu.Owner", lambda c, h: mock.MagicMock()), mock.patch.object(ctx, "fixture", fix), \
                 mock.patch("testbench.trace.load", lambda f: trace), \
                 mock.patch("testbench.t_m3_faults.wait_radio", lambda o, s: self.waits.append(round(s, 2))), \
-                mock.patch.object(t_emu_a3, "read", lambda h, a: self.keyed):
+                mock.patch.object(t_emu_a3, "read", lambda h, a: self.keyed), \
+                mock.patch("testbench.t_m3_caps.swr_s2_in_force", lambda h: 3000), \
+                mock.patch("testbench.t_m3_caps.swr_precondition", lambda *a, **k: self.swr):
             t_emu_a3.t_a3_e04(ctx)
         return ctx
 
     def setUp(self):
         self.waits, self.keyed = [], 1
+        self.swr = (True, "LIMIT_SWR 3000, SENSOR_VALID 0x3, TLM_SWR 1000")
+
+    def test_swr_row_not_active_is_a_part(self):
+        """fw-m4, 30 Dec: the SWR row not active (here SENSOR_VALID clear): the two SWR steps not judged, a part named
+        'precondition: SWR row not active', never a missed cap; the temperature steps still judged."""
+        self.swr = (False, "(2) SENSOR_VALID 0x0: forward and reverse power not both valid")
+        ctx = self.go([682, 682, 682, 682, 341, 341, 682])
+        names = [c["name"] for c in ctx.checks]
+        self.assertFalse(any(n.startswith("SWR 2.5 while keyed") or n.startswith("SWR back to 1") for n in names), names)
+        self.assertTrue(any("precondition: SWR row not active" in p for p in ctx.parts), ctx.parts)
+        self.assertTrue(ctx.no_pass)
+        self.assertTrue(all(c["ok"] for c in ctx.checks), [c for c in ctx.checks if not c["ok"]])
 
     def test_i_and_q_fed_for_the_keyed_spell(self):
         """fw-m3, 15 Dec (ek35): with no DUC samples commanding RF, the SWR injection's forward reading was 'RF while
@@ -386,7 +400,9 @@ class T_A3_72_Caps(unittest.TestCase):
 
     def test_capped_held_uncapped_and_the_hysteresis(self):
         ctx = self.go([682, 341, 341, 682, 341, 341, 682])
-        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 9, ctx.checks)
+        self.assertEqual([c["ok"] for c in ctx.checks], [True] * 10, ctx.checks)  # 9 and the SWR row's information
+        self.assertEqual(sum(c["name"].startswith("information (not judged): the SWR row's preconditions")
+                             for c in ctx.checks), 1)
 
     def test_a_cap_lifted_when_the_swr_falls_back_fails(self):
         ctx = self.go([682, 341, 682, 682, 341, 341, 682])
