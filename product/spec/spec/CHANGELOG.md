@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-84 (e), gate review 586 F1: after the reader reads again, a firmware that reads it again
+  keys on a new edge with no reset, and one that keeps a reader it saw fail marked failed until a
+  reset refuses until then; both pass, and no refusal is latched beyond what the reader's state
+  explains (was: a new edge keys with no reset, which failed the stricter design).
 - T-A3-84 (a) and T-A3-85 (a), reworded (the gate): `TX_STATE` unkey reason 4 with limit id 9, or
   reason 5 (`SENSOR_IMPLAUSIBLE`), whichever unkeys first; in both cases `LIMIT_STATUS` bit 16 + 9
   set within the bound. T-A3-84 (e) new: a failed reader none of whose sensors P-SEN-2 lists, on
