@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.10 (DL1) and Table B8-3 code 19 (draft, held for the gate's review; the gate's choice (a)):
+  a zero span in the firmware's timing of the sample-ready vector (its counter stopped) is a
+  firmware consistency check under 0089 item 3: the fault state with `INTERNAL_ERROR` (code 19,
+  class 2), logged and on the debug console as `dl1-cycle-counter`, counted in `fault_19`; TX
+  blocked until a reset; named in A3.5 "Entry". The time base (the core's cycle counter on fw-m4's
+  design) informative.
 - A3.10 (DL1), informative: the 500 µs budget per 1 ms slice counts the sample service as before
   (0149's 18 % at 192 ksps stands); beside it the firmware's second count of the whole interrupt
   entry, carried across slices against a cap only a storm reaches, keeps thread mode a share of each
