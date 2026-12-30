@@ -132,10 +132,16 @@ unsafe fn drdy_entry(permit: &g7250_safety::fpga_gate::BusPermit) {
     // at 192 kS/s against 13.6 % on 987f7d80.) Past either the edge is shed: line 10's
     // pending bit cleared without a serve, counted (drdy_shed_ps); the stream's grid (WATCH)
     // counts the missed block as a loss of B11.7 at the next edge served (byte 30 bit [0]).
-    let (serve_ok, slice, svc, busy) = g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed));
-    DL1_SLICE.store(slice, Ordering::Relaxed);
-    DL1_SVC_US.store(svc, Ordering::Relaxed);
-    DL1_BUSY_US.store(busy, Ordering::Relaxed);
+    // In the slice kept, the admit returns the kept times as they are (fpga_gate::drdy_admit,
+    // host-tested), so they are stored only when the slice changed: the same values kept, fewer
+    // stores an entry.
+    let kept = DL1_SLICE.load(Ordering::Relaxed);
+    let (serve_ok, slice, svc, busy) = g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(), kept, DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed));
+    if slice != kept {
+        DL1_SLICE.store(slice, Ordering::Relaxed);
+        DL1_SVC_US.store(svc, Ordering::Relaxed);
+        DL1_BUSY_US.store(busy, Ordering::Relaxed);
+    }
     if !serve_ok {
         if bus.drdy_pending() {
             bus.drdy_clear_pending();
@@ -220,9 +226,13 @@ pub fn dl1_report() {
 /// slice. The slice is the backstop's counter at the leave, as before.
 #[inline(always)]
 pub fn dl1_leave(cycles: u32) {
-    let (slice, svc, busy) = g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed), dl1_cycles_us(cycles));
-    DL1_SLICE.store(slice, Ordering::Relaxed);
-    DL1_SVC_US.store(svc, Ordering::Relaxed);
+    // In the slice kept, only the vector's time changes (fpga_gate::drdy_leave, host-tested).
+    let kept = DL1_SLICE.load(Ordering::Relaxed);
+    let (slice, svc, busy) = g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(), kept, DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed), dl1_cycles_us(cycles));
+    if slice != kept {
+        DL1_SLICE.store(slice, Ordering::Relaxed);
+        DL1_SVC_US.store(svc, Ordering::Relaxed);
+    }
     DL1_BUSY_US.store(busy, Ordering::Relaxed);
 }
 

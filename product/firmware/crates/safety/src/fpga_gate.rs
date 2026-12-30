@@ -847,6 +847,20 @@ mod dl1_tests {
             }
         }
         assert!(admits > 0 && sheds > 0 && seconds > 0 && crossings > 0 && gaps > 0 && over_cap > 0, "every case met: {admits} {sheds} {seconds} {crossings} {gaps} {over_cap}");
+        // Gate's (b): the board stores the slice and the service's time only when the slice
+        // changed, and at the leave the vector's time alone otherwise. In the slice kept the admit
+        // and the leave give those back as they were, so the skipped stores keep the same state.
+        for slice in [0u32, 5, u32::MAX] {
+            for svc in [0u32, 1, 499, 500, 1000] {
+                for busy in [0u32, 1, 749, 750, 751, 5000] {
+                    let (_, s1, v1, b1) = drdy_admit(slice, slice, svc, busy);
+                    assert_eq!((s1, v1, b1), (slice, svc, busy), "the admit in the slice kept changes nothing kept");
+                    for spent in [0u32, 1, 12, 750] {
+                        assert_eq!(drdy_leave(slice, slice, svc, busy, spent), (slice, svc, busy.saturating_add(spent)), "the leave in the slice kept: the vector's time alone");
+                    }
+                }
+            }
+        }
     }
 
     /// Gate's (2): within a slice the cap is judged on the vector's time carried in plus this
