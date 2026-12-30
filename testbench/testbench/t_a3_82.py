@@ -677,7 +677,8 @@ PCGAP = "hw.pcgap"  # emu (next push): one hook at an address, the gaps between 
 
 
 def tick_limits_addr(ctx) -> int | None:
-    """P2::tick_limits' entry for hw.pcgap (the image's ELF symbol, Thumb bit cleared; it changes per image): param
+    """The limits step's entry for hw.pcgap (gate 588 N1: the board's limits_step, its symbol as fw-m4 names it, from
+    the image's ELF, Thumb bit cleared; it changes per image, so emu's job sets it): param
     a3_82_tick_limits_addr (hex or decimal), None where not given."""
     v = ctx.params.get("a3_82_tick_limits_addr")
     if v in (None, ""):
@@ -800,7 +801,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
             if PCGAP not in ctx.endpoint.get("fixtures", []):
                 pcgap_why = f"blocked: needs {PCGAP} (emu's next push)"
             elif addr is None:
-                pcgap_why = "P2::tick_limits' address not given (param a3_82_tick_limits_addr, from the image's ELF)"
+                pcgap_why = "the limits step's entry not given (param a3_82_tick_limits_addr, set by emu's job from the ELF)"
             with iq_feed(ctx, h, 0.05):
                 p.o.set(ptt=True)
                 p.o.idle(0.1)

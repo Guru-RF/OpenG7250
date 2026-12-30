@@ -75,6 +75,32 @@ def unkey_by(ts: int | None, ls: int | None) -> tuple[bool, str]:
     return False, d + " (neither reason 4 nor reason 5)"
 
 
+LIMIT_STATUS_REG = 0x0220  # an event register, pushed on port 7250 on change in the trip's own tick (fw-m4, 30 Dec)
+
+
+def first_bit_push(pk: list, bit: int = LIMIT_SENSOR_BIT) -> bytes | None:
+    """The first register packet (radio port 7250) received with LIMIT_STATUS carrying `bit`."""
+    from .p2 import PORT_REG, parse_regs
+    for port, d, _ in pk:
+        if port == PORT_REG and any(a == LIMIT_STATUS_REG and v >> bit & 1 for a, v in parse_regs(d)):
+            return d
+    return None
+
+
+def bit_time_point(held_us: int | None, push_us: int | None, logged: bool, bound_ms: float = FAIL_BOUND_MS,
+                   read_delay_ms: float | None = None) -> tuple[bool | None, str]:
+    """(a)'s 'LIMIT_STATUS bit 16 + 9 set within the bound' (openg7250, 30 Dec): from net.log's emulated send time of
+    the first 7250 push of LIMIT_STATUS with bit 25 set, against the hold, within bound_ms. Without net.log: None (the
+    register read's bit stands, its delay named); with net.log and no such push: a fail."""
+    if not logged:
+        return None, f"no net.log: the bit judged at the register read, {read_delay_ms} ms after the hold"
+    if push_us is None or held_us is None:
+        return False, f"no 7250 push of LIMIT_STATUS with bit {LIMIT_SENSOR_BIT} placed in net.log (hold {held_us})"
+    dt = push_us - held_us
+    return 0 <= dt <= bound_ms * 1000, f"LIMIT_STATUS bit {LIMIT_SENSOR_BIT} pushed {dt / 1000} ms after the hold " \
+                                       f"(net.log's send {push_us} us)"
+
+
 def rf_off_at(rf_ev: list[dict], events: list[dict], held_us: int) -> tuple[int | None, str]:
     """(a)'s RF off: the FPGA write that turns RF off (trace.fpga_tx_off) at or after the hold; a trace with no FPGA
     frame at all: the first RF-off state (t_a3_82.rf_off_state), named."""
@@ -180,8 +206,17 @@ def cycle(ctx: Ctx, k: int, rng: random.Random, tally: Tally, detailed: bool) ->
         from .t_emu_measure import console_all
         s0, n0 = stats(ctx), len(console_all(ctx) or [])
     rec, ts, ls, refused, rf_ev, send, back, ls_us = {}, None, None, None, [], None, None, None
+    logged, pk, push_us = "net.log" in ctx.endpoint.get("fixtures", []), [], None
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
+
+        def cap_idle(secs: float):
+            """Owner.idle that keeps what it receives (the LIMIT_STATUS push after the hold)."""
+            from .p2 import Elapsed
+            e = Elapsed(secs)
+            while e.more():
+                h.keepalive(**p.o.hp)
+                pk.extend(h.recv(min(0.01, e.left())))
 
         def edge():
             p.o.set(ptt=False)
@@ -197,15 +232,17 @@ def cycle(ctx: Ctx, k: int, rng: random.Random, tally: Tally, detailed: bool) ->
                     tally.add("(a) RF on (rf.log rf 1) before the hold", k, False, "RF not on in 0.5 s")
                     return
                 injected(ctx, "fwd_power_mw", FWD_MW, True)
+                if logged:  # the push's emulated send time (bit_time_point)
+                    ctx.fixture("net.log", action="start")
                 p.o.idle(rng.uniform(0, PHASE_MAX_MS) / 1000)  # the random phase
                 ctx.fixture(ADC_STALL, signal="forward", keyed=True, sticky=detailed)
                 t0 = mark(ctx)
                 while True:  # the arm holds the first forward conversion made while RF is on
-                    p.o.idle(0.01)
+                    cap_idle(0.01)
                     rec = ctx.fixture(ADC_STALL, read=True) or {}
                     if rec.get("state") in ("held", "ended") or mark(ctx) - t0 >= HELD_WAIT_S * 1e6:
                         break
-                p.o.idle(FAIL_BOUND_MS / 1000 + 0.05)
+                cap_idle(FAIL_BOUND_MS / 1000 + 0.05)
                 ts, ls = read(h, TX_STATE), read(h, LIMIT_STATUS)
                 ls_us = mark(ctx)  # gate 585 F1: the bit judged at this read, its delay from the hold named
                 refused = edge()
@@ -217,6 +254,11 @@ def cycle(ctx: Ctx, k: int, rng: random.Random, tally: Tally, detailed: bool) ->
                     detail_b(ctx, h, p, edge, code, None, None, "the hold released")
                 p.o.set(ptt=False)
             rf_ev = p.events()
+            first = first_bit_push(pk)
+            if logged and first is not None:
+                from .p2 import PORT_REG
+                from .t_a2 import netlog_read, sends_in_order
+                push_us = sends_in_order(netlog_read(ctx), PORT_REG, h.port, [first])[0]
             if rec.get("held_at_us") is not None:  # SEND (hw.trace's lines) and T/R (rf.log tr) after the hold, live
                 send, back = p.at("send", 0, rec["held_at_us"]), p.at("tr", 0, rec["held_at_us"])
         finally:
@@ -234,9 +276,11 @@ def cycle(ctx: Ctx, k: int, rng: random.Random, tally: Tally, detailed: bool) ->
     off, how = rf_off_at(rf_ev, events, held) if held is not None else (None, "no conversion held")
     tally.add(f"(a) RF off within {FAIL_BOUND_MS} ms of the hold, flat (spec 0d64b832)", k, *off_point(held, off, how))
     ok, d = unkey_by(ts, ls)
+    tok, td = bit_time_point(held, push_us, logged,
+                             read_delay_ms=None if None in (ls_us, held) else (ls_us - held) / 1000)
     tally.add("(a) unkeyed by LIMIT_SENSOR (reason 4, limit id 9) or by SENSOR_IMPLAUSIBLE (reason 5), whichever first, "
-              "LIMIT_STATUS bit 25 set either way (gate review 585 F1)", k, ok,
-              f"{d}; LIMIT_STATUS read {None if None in (ls_us, held) else (ls_us - held) / 1000} ms after the hold")
+              f"LIMIT_STATUS bit 25 set either way within {FAIL_BOUND_MS} ms of the hold (gate review 585 F1; net.log's "
+              "push, else the register read)", k, ok and tok is not False, f"{d}; {td}")
     tally.add("(a) SEND released after RF gone, the T/R relay back after it (A3.9a items 1b, 4)", k,
               *order_point(off, send, back, t_rf_off_us(ctx), TOL_US))
     tally.add("(a) the next PTT edge not keying, not latched", k, *refused_point(refused))

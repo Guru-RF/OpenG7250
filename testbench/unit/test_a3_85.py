@@ -60,6 +60,30 @@ class Points(unittest.TestCase):
         self.assertFalse(A.unkey_by(2 << 16, bit)[0], "the keyed timeout")
         self.assertFalse(A.unkey_by(None, bit)[0])
 
+    def test_bit_time_from_the_push(self):
+        """openg7250 (30 Dec): bit 25's time from net.log's first 7250 push of LIMIT_STATUS with it, within 10 ms of
+        the hold; no net.log: the register read stands (None), its delay named; net.log and no push: a fail."""
+        import struct
+        from testbench.p2 import PORT_REG
+        push = struct.pack(">I", 7) + struct.pack(">HI", 0x0203, 0x09040000) + struct.pack(">HI", 0x0220, 1 << 25)
+        other = struct.pack(">I", 6) + struct.pack(">HI", 0x0220, 1 << 18)
+        pk = [(PORT_REG, other, 0.1), (1025, b"x" * 40, 0.2), (PORT_REG, push, 0.3)]
+        self.assertEqual(A.first_bit_push(pk), push)
+        self.assertIsNone(A.first_bit_push(pk[:2]))
+        self.assertTrue(A.bit_time_point(1_000_000, 1_010_000, True)[0])
+        self.assertFalse(A.bit_time_point(1_000_000, 1_010_001, True)[0])
+        self.assertFalse(A.bit_time_point(1_000_000, 999_000, True)[0])
+        ok, d = A.bit_time_point(1_000_000, None, True)
+        self.assertFalse(ok)
+        self.assertIn("no 7250 push", d)
+        ok, d = A.bit_time_point(1_000_000, None, False, read_delay_ms=61.0)
+        self.assertIsNone(ok)
+        self.assertIn("61.0 ms after the hold", d)
+        src = inspect.getsource(A.cycle)
+        self.assertLess(src.index('ctx.fixture("net.log", action="start")'), src.index("ctx.fixture(ADC_STALL, signal="))
+        self.assertIn("push_us = sends_in_order(netlog_read(ctx), PORT_REG, h.port, [first])[0]", src)
+        self.assertIn("ok and tok is not False", src)
+
     def test_order(self):
         """A3.9a items 1b, 4: SEND after RF gone (t_rf_off after RF off), T/R no earlier than SEND."""
         self.assertTrue(A.order_point(1_000, 31_000, 40_000, 30_000, 2_000)[0])
@@ -160,7 +184,7 @@ class Row(unittest.TestCase):
         hold kept, the clear, (b) with it released, SEND and T/R read live, the RESTART, then the recovery."""
         src = inspect.getsource(A.cycle)
         keys = ("wait_rf_on(ctx, p)", 'injected(ctx, "fwd_power_mw", FWD_MW, True)',
-                "rng.uniform(0, PHASE_MAX_MS)", "ctx.fixture(ADC_STALL, signal=", "p.o.idle(FAIL_BOUND_MS / 1000 + 0.05)",
+                "rng.uniform(0, PHASE_MAX_MS)", "ctx.fixture(ADC_STALL, signal=", "cap_idle(FAIL_BOUND_MS / 1000 + 0.05)",
                 "ts, ls = read(h, TX_STATE), read(h, LIMIT_STATUS)", "refused = edge()", '"the hold kept")',
                 "ctx.fixture(ADC_STALL, clear=True)\n", '"the hold released")', 'send, back = p.at("send", 0,',
                 "restart(ctx,", "ts2 = read(h, TX_STATE)")
