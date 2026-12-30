@@ -439,8 +439,16 @@ FLOOR_SHARE = 0.163  # the floor fw-m4 states (sweep, 30 Dec; radio factor 3/2 s
 # the thread keeps at least 16.8 % of every 8 ms on the CYCCNT line and 16.3 % on the TIM6 line; the lower the default
 DUTY_S = 15.0  # the keyed run under the load (10 to 20 s; a3_82_duty_s)
 DUTY_RETUNES = 40  # band changes under the load, for T-A3-76's lag (t_step)
-SWR_TRIP = ("rev_power_mw", 9_000)  # with forward 10 W: SWR above S2, Table A3-2 UNKEY
+# (f)'s SWR trip (gate on f82g, 30 Dec): forward and reverse set, the ratio above S2, the target named. S2 3.0 (tb's
+# simulated P-PWR-2, Table P-3, encodings.pwr2; P_min 1 W): forward 10 W, reverse 3.6 W, |G| = sqrt(3.6 / 10) = 0.6,
+# SWR = (1 + 0.6) / (1 - 0.6) = 4.0 (T-A3-81's REV_OVER_S2_MW)
+SWR_FWD = ("fwd_power_mw", 10_000)
+SWR_TRIP = ("rev_power_mw", 3_600)
+SWR_S2, SWR_RATIO = 3.0, 4.0
 TRIP_MS = 10  # Table A3-2's maximum time from threshold to action for SWR
+TRIP_MARGIN_MS = 20  # the words held this beyond TRIP_MS when no RF off is seen (the bench's rf.log polling in radio
+# time, a read about every 2 ms, and the image's next conversion of the channel), then reset by tb
+RF_ON_WAIT_S = 0.5  # radio time to wait for RF on (rf.log rf 1: keyed with a non-zero drive word) before the words
 KT_TOL_US = 10_000  # B10.5: unkeyed no later than KEYED_TIMEOUT + 10 ms after the last packet's arrival
 WATCHDOG_CAUSE = b"\x03"  # IDENTIFY tag 17: 3 a watchdog reset (t_log)
 RESET_WORDS = ("IWDG", "watchdog", "reset cause")  # console lines naming a reset during the run
@@ -470,6 +478,17 @@ DUTY_KEYS = frozenset({"mode", "exception", "duty_us", "period_us", "at_us", "in
                        "release_at_us"})
 
 
+def end_duty(ctx) -> str:
+    """End a running duty with {release: true} (emu FIXTURES.md: {clear: true} drops only an arm not yet started; a
+    second duty arm while one runs is refused, 'a duty stall runs: {release: true} first'). A release the fixture
+    refuses (the duty already ended by for_us) is named, not raised."""
+    try:
+        ctx.fixture(STALL, release=True)
+        return "released"
+    except Skip as e:
+        return f"release refused ({e})"
+
+
 def duty_args(secs: float, share: float = FLOOR_SHARE) -> dict:
     """cpu.stall's duty form for (f) and T-A3-83 (d): started now (in_us 0), held for secs; only DUTY_KEYS."""
     return {"mode": "handler", "exception": EXC_DRDY, "duty_us": duty_of(share), "period_us": PERIOD_US, "in_us": 0,
@@ -483,15 +502,65 @@ def first_rf_off(rf_ev: list[dict], after: int, events: list[dict] | None = None
     return rf_off_after(events or [], after, rf0)
 
 
-def trip_point(rf_ev: list[dict], applied: int | None, events: list[dict] | None = None) -> tuple[bool, str]:
-    """Table A3-2's SWR UNKEY within TRIP_MS of the word applied (its adc_raw entry); RF off the first of rf.log rf 0,
-    drive 0 or PB14 low (first_rf_off)."""
+def rf_last(rf_ev: list[dict]) -> int | None:
+    """rf.log's last rf value (1: keyed with a non-zero drive word; 0: RF off), None without one."""
+    rf = sorted((e["t_us"], e.get("value")) for e in rf_ev if e.get("kind") == "rf" and "t_us" in e)
+    return rf[-1][1] if rf else None
+
+
+def rf_off_state(rf_ev: list[dict], events: list[dict], after: int) -> tuple[int | None, str]:
+    """RF off as a state at or after `after` (gate on f82g): the first of rf.log rf 0, the drive word 0 (PA DAC channel
+    1), PB14 low, or the FPGA's RF off (trace.fpga_tx_off: the 0x01 frame clearing the transmit bit)."""
+    from .trace import fpga_tx_off
+    off, how = first_rf_off(rf_ev, after, events)
+    fo = [t for t in fpga_tx_off(events) if t >= after]
+    if fo and (off is None or fo[0] < off):
+        return fo[0], "the FPGA's RF off (hw.trace 0x01 frame)"
+    return off, how
+
+
+def trip_point(rf_ev: list[dict], applied: int | None, events: list[dict] | None = None,
+               t_reset: int | None = None, rf_on: bool | None = True) -> tuple[bool | None, str]:
+    """Table A3-2's SWR UNKEY within TRIP_MS of the word applied (its adc_raw entry), RF off read as a state
+    (rf_off_state). Gate on f82g: an RF off at or after tb's own reset of the words (t_reset) is never credited, and no
+    RF off before it is a fail named so; the words applied with RF not on (rf_on False) no verdict (None)."""
+    if rf_on is False:
+        return None, "RF not on (rf.log rf 1) before the words: the trip not tried"
     if applied is None:
         return False, "the injected word's adc_raw entry not in hw.trace"
-    off, how = first_rf_off(rf_ev, applied, events)
+    off, how = rf_off_state(rf_ev, events or [], applied)
+    if t_reset is not None and (off is None or off >= t_reset):
+        return False, (f"no RF off before tb's reset of the words at {t_reset} us ({(t_reset - applied) / 1000} ms "
+                       f"after the word applied at {applied} us); the first after it {how} at {off} us, not credited")
     d = None if off is None else off - applied
     return (d is not None and d <= TRIP_MS * 1000,
             f"RF off ({how}) {None if d is None else d / 1000} ms after the word applied at {applied} us")
+
+
+def hold_until_off(ctx, p, since: int, bound_ms: float = TRIP_MS + TRIP_MARGIN_MS) -> tuple[bool, int]:
+    """The SWR words held (gate on f82g) until rf.log shows RF off at or after `since`, or bound_ms of radio time
+    (TRIP_MS + TRIP_MARGIN_MS); the High Priority packets go on (Owner.idle). (RF off seen, radio t_us at the end)."""
+    from .t_m3_rfpath import mark
+    while True:
+        p.o.idle(0.002)
+        now = mark(ctx)
+        if any(e.get("kind") == "rf" and e.get("value") == 0 and e.get("t_us", -1) >= since
+               for e in p.raw_events()):
+            return True, now
+        if now - since >= bound_ms * 1000:
+            return False, now
+
+
+def wait_rf_on(ctx, p, limit_s: float = RF_ON_WAIT_S) -> bool:
+    """Up to limit_s of radio time for rf.log's last rf entry to be rf 1 (keyed, the drive word non-zero)."""
+    from .t_m3_rfpath import mark
+    t0 = mark(ctx)
+    while True:
+        if rf_last(p.raw_events()) == 1:
+            return True
+        if mark(ctx) - t0 >= limit_s * 1e6:
+            return False
+        p.o.idle(0.005)
 
 
 def load_point(rec: dict, points: dict) -> tuple[bool, str]:
@@ -513,9 +582,11 @@ def load_point(rec: dict, points: dict) -> tuple[bool, str]:
     t0, t1 = d.get("start_t_us"), d.get("end_t_us")
     if t1 is None and d.get("state") == "fired":
         t1 = float("inf")  # still holding at the read: the window runs to now
-    for name, t in points.items():
-        if t is None or t0 is None or t1 is None or not t0 <= t <= t1:
-            why.append(f"{name} at {t} not inside the window {t0} to {t1}")
+    if t1 is None:
+        why.append(f"the duty's end not in the record (state {d.get('state')}, end_t_us None): read after its end")
+    for name, t in points.items():  # the window [start, end], a point at the start or the end inside
+        if t is None or t0 is None or (t1 is not None and not t0 <= t <= t1):
+            why.append(f"{name} at {t} not inside the window [{t0}, {t1}]")
     detail = (f"state {d.get('state')}, holds {holds} of {periods}, held_share {share}, window {t0} to "
               f"{d.get('end_t_us')} (end_by {d.get('end_by')}); points {points}")
     return not why, ("; ".join(why) + "; " if why else "") + detail
@@ -604,6 +675,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     secs, share = duty_s(ctx), floor_share(ctx)
     cause0 = reset_cause(ctx)  # before the load: an earlier case's reset may leave 3 standing
     trace_restart(ctx)
+    ended = None  # end_duty's reading
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
         try:
@@ -616,6 +688,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 try:
                     ctx.fixture(STALL, **duty_args(secs, share))
                 except Skip as e:
+                    ended = "not armed"
                     ctx.part(f"{label}: cpu.stall's duty form refused: {e}")
                     ctx.no_pass = True
                     return
@@ -628,11 +701,15 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                     p.o.set(ptt=True)
                     p.o.idle(hold)
                 t_lag_end = mark(ctx)
-                injected(ctx, "fwd_power_mw", 10_000, True)
-                p.o.idle(0.05)
+                # the SWR trip (gate on f82g): the words only while RF is on, forward and reverse (SWR_RATIO above
+                # SWR_S2), held until RF off or the bound, tb's reset after; RF off judged before that reset
+                swr_rf_on = wait_rf_on(ctx, p)
                 since = mark(ctx)
-                injected(ctx, SWR_TRIP[0], SWR_TRIP[1], True)
-                p.o.idle(TRIP_MS / 1000 + 0.1)
+                if swr_rf_on:
+                    injected(ctx, SWR_FWD[0], SWR_FWD[1], True)
+                    injected(ctx, SWR_TRIP[0], SWR_TRIP[1], True)
+                    hold_until_off(ctx, p, since)
+                t_reset = mark(ctx)  # tb's own reset of the words: no RF off at or after it credited
                 sensors(ctx, **NORMAL)
                 p.o.set(ptt=False)
                 p.o.idle(0.1)
@@ -644,11 +721,14 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 t_last = mark(ctx)
                 radio_wait(ctx, kt_ms / 1000 + 0.2, every=0.01)  # no High Priority packet: the keyed timeout
                 rf_ev = p.events()
+                ended = end_duty(ctx)  # after the judged points (emu f82g: read while running, the end None)
         finally:
+            if ended is None:  # a raise before the points: the duty ended all the same, the next arm not refused
+                ended = end_duty(ctx)
             p.o.set(ptt=False)
             p.o.idle(0.06)
             try:
-                rec = ctx.fixture(STALL, read=True) or {}
+                rec = ctx.fixture(STALL, read=True) or {}  # after the end: the window [start_t_us, end_t_us]
                 ctx.fixture(STALL, clear=True)
             except Skip:
                 rec = {}
@@ -664,7 +744,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     loaded, ld = load_point(rec, {"the first retune": t_retune, "the SWR word applied": applied,
                                   "the keyed timeout's RF off": off})
     ctx.check(f"information (not judged): {label}: the load in force at the judged points (cpu.stall's duty "
-              "record)", True, ld)
+              "record, read after the duty's end)", True, f"{ld}; the duty {ended}")
     rf_on, rd = rf_on_point(rf_ev, applied, t_edge, t_last)
     ctx.check(f"information (not judged): {label}: RF on where RF off is taken (rf.log)", True, rd)
     pre = "" if loaded and rf_on else "information (not judged, a precondition not met): "
@@ -685,10 +765,16 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     offs = [rf_off_ref(fo, e["t_us"])[0] for e in win if e.get("kind") == "rf" and e.get("value") == 0]
     lag_step_check(ctx, win, offs, t_rf_off_us(ctx), 0, f"{RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE}; "
                    f"{label}{'' if loaded else '; a precondition not met'}", judged=loaded, lower=not fo)
-    # Table A3-2's SWR trip
-    ok, d = trip_point(rf_ev, applied, events)
-    ctx.check(f"{pre}{label}: SWR above S2 (sensor.set while keyed): RF off within {TRIP_MS} ms of the word applied "
-              "(Table A3-2)", ok or not loaded, d)
+    # Table A3-2's SWR trip (gate on f82g: RF on first, RF off as a state, before tb's reset of the words)
+    ok, d = trip_point(rf_ev, applied, events, t_reset, swr_rf_on)
+    swr_name = (f"{label}: SWR above S2 (sensor.set while keyed, forward {SWR_FWD[1] / 1000:g} W and reverse "
+                f"{SWR_TRIP[1] / 1000:g} W, SWR {SWR_RATIO:g} against S2 {SWR_S2:g}): RF off within {TRIP_MS} ms of the "
+                f"word applied, before tb's reset of the words (Table A3-2)")
+    if ok is None:
+        ctx.part(f"{swr_name}: {d}")
+        ctx.no_pass = True
+    else:
+        ctx.check(f"{pre}{swr_name}", ok or not loaded, d)
     # the keyed timeout
     ok, d = kt_point(off, t_ref, src, kt_ms)
     ctx.check(f"{pre}{label}: the keyed timeout: RF off by KEYED_TIMEOUT + 10 ms after the last High Priority "

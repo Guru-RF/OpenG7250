@@ -283,7 +283,8 @@ def no_fixture_case(ctx, label: str) -> None:
                 hold(h, None, HOLD_S)
             regs = regs_now(h)
         if "cpu.stall" in ctx.endpoint.get("fixtures", []):
-            from .t_a3_82 import STALL
+            from .t_a3_82 import STALL, end_duty
+            end_duty(ctx)  # {clear: true} does not end a running duty (emu FIXTURES.md)
             ctx.fixture(STALL, clear=True)
         h.stop()
     df = d(s0, stats(ctx), "fault_19")

@@ -412,6 +412,115 @@ class DutyPoints(unittest.TestCase):
         self.assertFalse(S.load_point({"duty": None}, pts)[0])
         self.assertIn("no duty field", S.load_point({}, pts)[1])
 
+    def test_swr_level_named(self):
+        """Gate on f82g: forward and reverse set, the ratio above S2 computed from them."""
+        g = (S.SWR_TRIP[1] / S.SWR_FWD[1]) ** 0.5
+        self.assertAlmostEqual((1 + g) / (1 - g), S.SWR_RATIO)
+        self.assertGreater(S.SWR_RATIO, S.SWR_S2)
+        from testbench.encodings import pwr2
+        self.assertEqual(int.from_bytes(pwr2()[4:8], "big"), int(S.SWR_S2 * 1000), "tb's simulated S2")
+        self.assertGreater(S.SWR_FWD[1], 1_000, "forward above P_min")
+
+    def test_trip_credited_only_before_the_reset(self):
+        """Gate on f82g: an RF off at or after tb's own reset of the words is never credited (the 120 to 136 ms were
+        tb's window ending); no RF off before the reset a fail named so; RF not on: no verdict."""
+        late = [{"kind": "rf", "t_us": 31_300, "value": 0}]  # 0.3 ms after the reset at 31 000
+        ok, d = S.trip_point(late, 1_000, [], t_reset=31_000)
+        self.assertFalse(ok)
+        self.assertIn("no RF off before tb's reset of the words", d)
+        self.assertIn("not credited", d)
+        ok, d = S.trip_point([], 1_000, [], t_reset=31_000)
+        self.assertFalse(ok)
+        self.assertIn("no RF off before", d)
+        self.assertTrue(S.trip_point([{"kind": "rf", "t_us": 8_000, "value": 0}], 1_000, [], t_reset=31_000)[0])
+        self.assertIsNone(S.trip_point([], None, [], t_reset=31_000, rf_on=False)[0])
+
+    def test_rf_off_as_a_state(self):
+        """RF off read as a state: rf.log rf 0, the drive word 0, PB14 low or the FPGA's RF off, the earliest; a
+        non-zero drive write is no RF off."""
+        ev = [{"kind": "pa_dac", "channel": 1, "value": 500, "t_us": 2_000, "seq": 1},
+              {"kind": "pa_dac", "channel": 1, "value": 0, "t_us": 6_000, "seq": 2}]
+        self.assertEqual(S.rf_off_state([], ev, 1_000)[0], 6_000)
+        self.assertEqual(S.rf_last([{"kind": "rf", "t_us": 1, "value": 1}, {"kind": "tr", "t_us": 2, "value": 0}]), 1)
+        self.assertIsNone(S.rf_last([]))
+
+    def test_swr_wiring(self):
+        """In duty_case: RF on waited for before the words, both words set, held until RF off or the bound, t_reset
+        marked before tb's reset (sensors NORMAL), and the trip judged against it."""
+        import inspect
+        src = inspect.getsource(S.duty_case)
+        i = {k: src.index(k) for k in ("swr_rf_on = wait_rf_on(ctx, p)", "injected(ctx, SWR_FWD[0]",
+                                       "injected(ctx, SWR_TRIP[0]", "hold_until_off(ctx, p, since)",
+                                       "t_reset = mark(ctx)", "sensors(ctx, **NORMAL)")}
+        order = sorted(i, key=i.get)
+        self.assertEqual(order, list(i), order)
+        self.assertIn("trip_point(rf_ev, applied, events, t_reset, swr_rf_on)", src)
+        self.assertNotIn("p.o.idle(TRIP_MS / 1000 + 0.1)", src)
+
+    def test_hold_until_off(self):
+        from unittest import mock
+        clock = [0]
+
+        class O:
+            def idle(self, s):
+                clock[0] += int(s * 1e6)
+
+        class P:
+            o = O()
+
+            def __init__(self, off_at):
+                self.off_at = off_at
+
+            def raw_events(self):
+                return [{"kind": "rf", "t_us": self.off_at, "value": 0}] if clock[0] >= self.off_at else []
+        with mock.patch("testbench.t_m3_rfpath.mark", lambda ctx: clock[0]):
+            clock[0] = 0
+            self.assertEqual(S.hold_until_off(None, P(5_000), 0), (True, 6_000))
+            clock[0] = 0
+            seen, end = S.hold_until_off(None, P(10 ** 9), 0)
+            self.assertFalse(seen)
+            self.assertEqual(end, (S.TRIP_MS + S.TRIP_MARGIN_MS) * 1000)
+
+    def test_window_closed_start_inside(self):
+        """emu f82g: read while the duty ran, end None, 'the first retune at 19808300 not inside the window 19808300 to
+        None'. Read after the end: [start, end], a point at the start (or the end) inside; a running record a fail
+        that says to read after the end."""
+        d = dict(start_t_us=19_808_300, end_t_us=34_808_300)
+        pts = {"the first retune": 19_808_300, "the SWR word applied": 25_000_000,
+               "the keyed timeout's RF off": 34_808_300}
+        ok, detail = S.load_point(self.duty(**d), pts)
+        self.assertTrue(ok, detail)
+        ok, detail = S.load_point(self.duty(state="running", end_t_us=None, start_t_us=19_808_300), pts)
+        self.assertFalse(ok)
+        self.assertIn("read after its end", detail)
+
+    def test_duty_ended_by_release_before_the_read(self):
+        """emu FIXTURES.md: {clear: true} does not end a running duty, {release: true} does; the release after the
+        judged points (and in the finally on a raise), the read after it, then the clear; T-A3-83 (d) the same."""
+        import inspect
+        src = inspect.getsource(S.duty_case)
+        i_rel = src.index("ended = end_duty(ctx)  # after the judged points")
+        self.assertLess(src.index("rf_ev = p.events()"), i_rel)
+        self.assertLess(i_rel, src.index("rec = ctx.fixture(STALL, read=True)"))
+        self.assertLess(src.index("if ended is None:"), src.index("rec = ctx.fixture(STALL, read=True)"))
+        self.assertLess(src.index("rec = ctx.fixture(STALL, read=True)"), src.index("ctx.fixture(STALL, clear=True)"))
+        from testbench import t_a3_83
+        src = inspect.getsource(t_a3_83.no_fixture_case)
+        self.assertLess(src.index("end_duty(ctx)"), src.index("ctx.fixture(STALL, clear=True)"))
+
+    def test_end_duty(self):
+        from testbench.core import Skip
+        calls = []
+
+        class C:
+            def fixture(self, name, **kw):
+                calls.append((name, kw))
+                if len(calls) > 1:
+                    raise Skip("no duty runs")
+        self.assertEqual(S.end_duty(C()), "released")
+        self.assertEqual(calls[0], (S.STALL, {"release": True}))
+        self.assertIn("release refused", S.end_duty(C()))
+
     def test_share(self):
         d = S.share_detail({"duty": {"held_share": 0.8101, "samples": 1000, "samples_thread": 188, "holds": 13500,
                                      "periods": 13501, "window_us": 15_000_000, "state": "ended"}})
