@@ -512,18 +512,20 @@ def kt_point(off: int | None, t_ref: int | None, src: str, kt_ms: int) -> tuple[
 
 def rf_on_point(rf_ev: list[dict], applied: int | None, t_edge: int | None, t_last: int | None) -> tuple[bool, str]:
     """Drive 0 counts as RF off, so RF must be on where it is taken (gate 547 N1): rf.log's last rf entry at or before
-    the SWR word applied is rf 1, and an rf 1 lies between the new PTT edge (t_edge) and t_last (the keyed timeout's
-    start)."""
+    the SWR word applied is rf 1, and the last at or before t_last (the keyed timeout's start) is rf 1, from the new PTT
+    edge (t_edge) on (gate 548 N1: RF on and off again before t_last is no RF on)."""
     rf = sorted((e["t_us"], e.get("value")) for e in rf_ev if e.get("kind") == "rf" and "t_us" in e)
     why = []
     at = [v for t, v in rf if applied is not None and t <= applied]
     if not at or at[-1] != 1:
         why.append(f"RF not on at the SWR word ({applied} us; last rf {at[-1] if at else 'none'})")
-    on = [t for t, v in rf if v == 1 and None not in (t_edge, t_last) and t_edge <= t <= t_last]
-    if not on:
-        why.append(f"no rf.log rf 1 between the new PTT edge ({t_edge} us) and t_last ({t_last} us)")
-    return not why, "; ".join(why) or (f"RF on at the SWR word; rf 1 at {on[0]} us after the new PTT edge, "
-                                       "before t_last")
+    last = [(t, v) for t, v in rf if t_last is not None and t <= t_last]
+    on = last[-1][0] if last and last[-1][1] == 1 and t_edge is not None and last[-1][0] >= t_edge else None
+    if on is None:
+        why.append(f"RF not on at t_last ({t_last} us) from the new PTT edge ({t_edge} us); last rf "
+                   f"{last[-1] if last else 'none'}")
+    return not why, "; ".join(why) or (f"RF on at the SWR word; RF on at t_last, rf 1 at {on} us after the new PTT "
+                                       "edge")
 
 
 def reset_point(events: list[dict], t_s: int, cause, console: list | None, before=None) -> tuple[bool, str]:

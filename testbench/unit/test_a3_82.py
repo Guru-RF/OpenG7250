@@ -367,6 +367,8 @@ class DutyPoints(unittest.TestCase):
         self.assertFalse(S.rf_on_point(ev[:2], 1_000, 2_000, 3_000)[0], "no rf 1 after the new edge")
         self.assertFalse(S.rf_on_point(ev, 1_000, 2_000, 2_050)[0], "rf 1 after t_last")
         self.assertFalse(S.rf_on_point(ev, None, 2_000, 3_000)[0])
+        self.assertFalse(S.rf_on_point(ev + [{"kind": "rf", "t_us": 2_500, "value": 0}], 1_000, 2_000, 3_000)[0],
+                         "on and off again before t_last (gate 548 N1)")
         off = [{"kind": "rf", "t_us": 100, "value": 0}] + ev[2:]
         self.assertIn("RF not on at the SWR word", S.rf_on_point(off, 1_000, 2_000, 3_000)[1])
 
