@@ -313,7 +313,18 @@ class DutyPoints(unittest.TestCase):
     def test_args(self):
         a = S.duty_args(15.0)
         self.assertEqual((a["mode"], a["exception"], a["duty_us"], a["period_us"], a["for_us"]),
-                         ("handler", 56, 900, 1111, 15_000_000))
+                         ("handler", 56, 930, 1111, 15_000_000))
+        self.assertEqual(S.duty_args(15.0, 0.168)["duty_us"], 924)
+        self.assertEqual(S.duty_of(0.19), 900)
+
+    def test_floor_share_param(self):
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        c.params = {}
+        self.assertEqual(S.floor_share(c), 0.163)
+        c.params = {"a3_82_floor_share": "0.168"}
+        self.assertEqual(S.floor_share(c), 0.168)
+        c.params = {"a3_82_floor_share": 2}
+        self.assertEqual(S.floor_share(c), 1.0)
 
     def test_duty_s_clamped(self):
         c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})

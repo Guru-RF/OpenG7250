@@ -433,8 +433,10 @@ def stall_cycles(ctx, case: str, kt_ms: int, rng: random.Random, n: int, label: 
 
 
 # ---- (f) gate's item 8: the DRDY duty load (emu's duty form of cpu.stall) -----------------------------------------
-DUTY_US, PERIOD_US = 900, 1_111  # gate's item 8, the storm at the floor in the 900 us block form (thread about 19 %):
-# at the first EXTI15_10 entry of each period the core held DUTY_US in the handler
+PERIOD_US = 1_111  # gate's item 8, the storm at the floor: at the first EXTI15_10 entry of each period the core held
+# duty_us in the handler, duty_us = PERIOD_US x (1 - the stated thread share)
+FLOOR_SHARE = 0.163  # the floor fw-m4 states (sweep, 30 Dec; radio factor 3/2 stated, not measured): with 900 us entries
+# the thread keeps at least 16.8 % of every 8 ms on the CYCCNT line and 16.3 % on the TIM6 line; the lower the default
 DUTY_S = 15.0  # the keyed run under the load (10 to 20 s; a3_82_duty_s)
 DUTY_RETUNES = 40  # band changes under the load, for T-A3-76's lag (t_step)
 SWR_TRIP = ("rev_power_mw", 9_000)  # with forward 10 W: SWR above S2, Table A3-2 UNKEY
@@ -451,8 +453,18 @@ def duty_s(ctx) -> float:
     return min(20.0, max(10.0, float(ctx.params.get("a3_82_duty_s", DUTY_S))))
 
 
-def duty_args(secs: float) -> dict:
-    return {"mode": "handler", "exception": EXC_DRDY, "duty_us": DUTY_US, "period_us": PERIOD_US, "in_us": 0,
+def floor_share(ctx) -> float:
+    """The stated thread share (param a3_82_floor_share, default FLOOR_SHARE), kept within 0 to 1."""
+    return min(1.0, max(0.0, float(ctx.params.get("a3_82_floor_share", FLOOR_SHARE))))
+
+
+def duty_of(share: float) -> int:
+    """duty_us from the thread share: PERIOD_US x (1 - share), rounded (930 of 1111 at 16.3 %)."""
+    return round(PERIOD_US * (1 - share))
+
+
+def duty_args(secs: float, share: float = FLOOR_SHARE) -> dict:
+    return {"mode": "handler", "exception": EXC_DRDY, "duty_us": duty_of(share), "period_us": PERIOD_US, "in_us": 0,
             "for_us": int(secs * 1e6), "within_us": WITHIN_US}
 
 
@@ -567,7 +579,8 @@ def share_detail(rec: dict) -> str:
 
 
 def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
-    """(f), gate's item 8 (DRDY storm): keyed, cpu.stall's duty form holds the core DUTY_US of each PERIOD_US in the
+    """(f), gate's item 8 (DRDY storm): keyed, cpu.stall's duty form holds the core duty_us (from the stated thread
+    share, floor_share) of each PERIOD_US in the
     EXTI15_10 handler (IPSR 56) for duty_s; under it band changes (T-A3-76's lag within t_step), an SWR trip by
     sensor.set while keyed (Table A3-2 within 10 ms), then the High Priority packets stop (the keyed timeout within
     KEYED_TIMEOUT + 10 ms); no IWDG reset; held_share and the thread share (samples_thread over samples) named. A duty form the fixture refuses is a
@@ -580,7 +593,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     from .t_m3_faults import NORMAL, sensors
     from .t_m3_rfpath import F14, Path, mark, t_rf_off_us
     from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, rf_off_ref
-    secs = duty_s(ctx)
+    secs, share = duty_s(ctx), floor_share(ctx)
     cause0 = reset_cause(ctx)  # before the load: an earlier case's reset may leave 3 standing
     trace_restart(ctx)
     with Host(ctx.net) as h:
@@ -593,7 +606,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 p.o.idle(0.1)
                 t_s = mark(ctx)
                 try:
-                    ctx.fixture(STALL, **duty_args(secs))
+                    ctx.fixture(STALL, **duty_args(secs, share))
                 except Skip as e:
                     ctx.part(f"{label}: cpu.stall's duty form refused: {e}")
                     ctx.no_pass = True
@@ -656,7 +669,8 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     loaded = loaded and rf_on
     # the share and its run
     ctx.check(f"information (not judged): {label}: held_share and the thread share under EXTI15_10 (cpu.stall's duty record)", True,
-              f"{share_detail(rec)}; duty {DUTY_US} of {PERIOD_US} us asked, {secs:g} s from {t_s} us")
+              f"{share_detail(rec)}; duty {duty_of(share)} of {PERIOD_US} us asked for the stated thread share "
+              f"{share:.1%} (a3_82_floor_share), {secs:g} s from {t_s} us")
     # T-A3-76's lag over the band changes
     fo = [t for t in fpga_tx_off(events) if t_s <= t <= t_lag_end]
     win = [e for e in rf_ev if t_s <= e.get("t_us", -1) <= t_lag_end]
@@ -703,7 +717,9 @@ def t_a3_82(ctx: Ctx):
             elif case == "c":
                 clear_case(ctx, kt, f"(c) {kts}, no stall")
             elif case == "f":
-                duty_case(ctx, kt, rng, f"(f) {kts}, EXTI15_10 held {DUTY_US} of each {PERIOD_US} us (DRDY storm)")
+                sh = floor_share(ctx)
+                duty_case(ctx, kt, rng, f"(f) {kts}, EXTI15_10 held {duty_of(sh)} of each {PERIOD_US} us, the stated "
+                                        f"thread share {sh:.1%} (DRDY storm)")
 
 
 def idle_cases(ctx, kt_ms: int, rng: random.Random, n: int, label: str) -> None:
