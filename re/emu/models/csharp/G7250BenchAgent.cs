@@ -700,6 +700,34 @@ namespace Antmicro.Renode.Peripherals.SPI
         // cpu.timebase (2026-12-30, tb's T-A3-83 through the coordinator): the DWT's cycle counter held from a time.
         // "cyctb stop <at_us> <keep 0|1>" (at_us in the agent's emulated us; keep: the stop stays over an MCU reset),
         // "cyctb clear", "cyctb read" (not "timebase", the model time-base command). The DWT model (sysbus.dwt) holds the state; a power-on drops it.
+        // adc.stall (2026-12-30, gate through the coordinator): "adcstall arm <channel|-1> <keyed 0|1> <at_us> <sticky 0|1> <keep 0|1>",
+        // "adcstall clear", "adcstall read". The ADC1 model (sysbus.adc12) holds the state; an MCU reset drops it.
+        private string AdcStallCommand(string[] w)
+        {
+            IPeripheral adc;
+            if(!machine.TryGetByName("sysbus.adc12", out adc)) return "err no ADC1 model";
+            var t = adc.GetType();
+            if(w.Length == 2 && w[1] == "read") { var m = t.GetMethod("AdcStallRecord"); return m == null ? "err no adc.stall in the ADC1 model" : "ok " + (string)m.Invoke(adc, new object[0]); }
+            if(w.Length == 2 && w[1] == "clear") { var m = t.GetMethod("AdcStallClear"); return m == null ? "err no adc.stall in the ADC1 model" : (string)m.Invoke(adc, new object[0]); }
+            if(w.Length == 7 && w[1] == "arm")
+            {
+                int ch; double at;
+                if(!int.TryParse(w[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out ch)) return "err channel";
+                if(!double.TryParse(w[4], NumberStyles.Float, CultureInfo.InvariantCulture, out at) || at < 0) return "err at_us";
+                bool keyed = w[3] == "1", sticky = w[5] == "1", keep = w[6] == "1";
+                if(keyed)
+                {
+                    var pr = t.GetMethod("SetRfOnProbe");
+                    if(pr == null) return "err no RF-on probe in the ADC1 model";
+                    pr.Invoke(adc, new object[] { (Func<bool>)RfOn });
+                }
+                var m = t.GetMethod("AdcStallArm");
+                if(m == null) return "err no adc.stall in the ADC1 model";
+                return (string)m.Invoke(adc, new object[] { ch, keyed, at, sticky, keep });
+            }
+            return "err usage: adcstall arm <channel|-1> <keyed 0|1> <at_us> <sticky 0|1> <keep 0|1> | clear | read";
+        }
+
         private string TimebaseCommand(string[] w)
         {
             IPeripheral d;
@@ -4940,6 +4968,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "irqprobe": return IrqProbeCommand(w);
                     case "stall": return StallCommand(w);
                     case "cyctb": return TimebaseCommand(w);
+                    case "adcstall": return AdcStallCommand(w);
                     case "ramcut": return RamCutCommand(w);
                     case "padacfail": return PaDacFailCommand(w);
                     case "roffail": return RfOffFailCommand(w);

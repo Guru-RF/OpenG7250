@@ -173,7 +173,7 @@ SYNCED_TIME = os.environ.get("G7250_TIM_SYNCED_CNT") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
 CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut", "pa_dac.fail", "rx.late", "rf_off.fail", "cpu.stall",
-             "cpu.timebase")
+             "cpu.timebase", "adc.stall")
 FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx", "sensor.set")}
 # sensor.set takes raw (tb ee60839: the bench sends {name, raw} where fixture_options lists "raw", converting with the
 # endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
@@ -1291,6 +1291,9 @@ class FixtureServer:
                # 2026-12-30 (tb's T-A3-83; the form proposed, tb's provisional name kept): the DWT cycle counter held from a
                # time, only on the read-fixed model (not offered with G7250_TIM_SYNCED_CNT=1)
                "cpu.timebase",
+               # 2026-12-30 (gate through the coordinator, fw-m4's ADC wait finding): an ADC1 conversion that never ends,
+               # on demand, once or sticky, optionally only while RF is on
+               "adc.stall",
                # tb's ADC1 fixture (2026-11-30, name and shape agreed with tb, format version to come): a conversion
                # result per signal, as given (SENSOR_RAW_INPUTS)
                "sensor.raw",
@@ -2579,13 +2582,14 @@ class FixtureServer:
                 return {"ok": True, "value": {"cleared": r[3:].strip() == "1"}}
             r = agent.ask({"ram.cut": "ramcut clear", "pa_dac.fail": "padacfail clear", "rx.late": "rxlate clear",
                            "rf_off.fail": "roffail clear", "cpu.stall": "stall clear",
-                           "cpu.timebase": "cyctb clear"}.get(op, "fault clear"))
+                           "cpu.timebase": "cyctb clear", "adc.stall": "adcstall clear"}.get(op, "fault clear"))
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             was = r[3:].strip() or None
             # rf_off.fail: a fired arm (the word reading 1) is cleared too
             return {"ok": True, "value": {"cleared": was == "armed" or (op == "rf_off.fail" and was == "fired")
-                                          or (op == "cpu.timebase" and was == "stopped"), "state_before": was}}
+                                          or (op in ("cpu.timebase", "adc.stall") and was in ("stopped", "held")),
+                                          "state_before": was}}
         if op == "flash.fault":
             fop = args.get("op")
             after = int(args.get("after") or 0)
@@ -2846,6 +2850,55 @@ class FixtureServer:
             if fm == 1:
                 v["faultmask"] = 1
             return {"ok": True, "value": v}
+        if op == "adc.stall":
+            # 2026-12-30 (gate through the coordinator): {signal?: supply|forward|reverse|pa_current|pa_temp|any (default
+            # any), keyed?: bool (default false: only a conversion while RF is on hangs), at_us | in_us (default now),
+            # sticky?: bool (default false: once), keep_over_reset?: bool (default false)} arms; {read: true} the record;
+            # {clear: true} (CLEAR_OPS) ends it
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if args.get("read"):
+                if len(args) != 1 or args["read"] is not True:
+                    return {"ok": False, "error": "read must be true and alone"}
+                r = agent.ask("adcstall read")
+                if not r or not r.startswith("ok "):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                v = json.loads(r[3:])
+                ch = v.pop("channel", -1)
+                hc = v.pop("held_channel", -1)
+                names = {c: n for n, c in SENSOR_RAW_INPUTS.items()}
+                v["signal"] = "any" if ch < 0 else names.get(ch, "channel %d" % ch)
+                v["held_signal"] = None if hc < 0 else names.get(hc, "channel %d" % hc)
+                return {"ok": True, "value": v}
+            extra = sorted(set(args) - {"signal", "keyed", "at_us", "in_us", "sticky", "keep_over_reset"})
+            if extra:
+                return {"ok": False, "error": "unknown argument: %s" % extra[0], "carried_out": False}
+            sig = args.get("signal", "any")
+            if sig != "any" and sig not in SENSOR_RAW_INPUTS:
+                return {"ok": False, "error": "signal must be one of %s or any" % ", ".join(SENSOR_RAW_INPUTS), "carried_out": False}
+            keyed, sticky, keep = args.get("keyed", False), args.get("sticky", False), args.get("keep_over_reset", False)
+            if not all(isinstance(x, bool) for x in (keyed, sticky, keep)):
+                return {"ok": False, "error": "keyed, sticky and keep_over_reset must be true or false", "carried_out": False}
+            trig = [k for k in ("at_us", "in_us") if k in args]
+            if len(trig) > 1:
+                return {"ok": False, "error": "give at most one of at_us or in_us", "carried_out": False}
+            at = 0
+            if trig:
+                v = args[trig[0]]
+                if not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > (1 << 62):
+                    return {"ok": False, "error": "%s must be a non-negative integer" % trig[0], "carried_out": False}
+                at = v
+                if trig[0] == "in_us":
+                    t = agent.ask("time")
+                    if not t or not t.startswith("time "):
+                        return {"ok": False, "error": (t or "emulator not ready").replace("err ", "", 1)}
+                    at += int(float(t.split()[1]))
+            ch = -1 if sig == "any" else SENSOR_RAW_INPUTS[sig]
+            r = agent.ask("adcstall arm %d %d %d %d %d" % (ch, 1 if keyed else 0, at, 1 if sticky else 0, 1 if keep else 0))
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1), "carried_out": False}
+            return {"ok": True, "value": {"state": "armed", "signal": sig, "keyed": keyed, "at_us": at, "sticky": sticky, "keep_over_reset": keep,
+                                          "armed_at_us": int(float(r.split()[1]))}}
         if op == "cpu.timebase":
             # 2026-12-30 (tb's T-A3-83 through the coordinator; form proposed): the DWT cycle counter held from a time.
             # {action: "stop", at_us | in_us, keep_over_reset?: false}: from that emulated time CYCCNT holds its count and

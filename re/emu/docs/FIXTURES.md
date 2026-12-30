@@ -750,6 +750,36 @@ offered with `G7250_TIM_SYNCED_CNT=1`.)
   stop while one holds); with `G7250_TIM_SYNCED_CNT=1`: "cpu.timebase not offered ...".
 - Limits: only CYCCNT; the timers (TIM2 to TIM7, TIM12 to TIM14) and SysTick run on. No interrupt is raised.
 
+## `adc.stall`
+
+(2026-12-30, gate through the coordinator, for fw-m4's finding on the image's ADC wait; for a tb row: RF off within
+Table A3-2's bound with the fault named, the next key refused, recovery only after a reset.)
+
+- What it does: one sensor conversion never ends. At the first conversion of the chosen signal at or after the start
+  (and, with `keyed`, only one made while RF is on), the converter holds it: the conversion stays started, its
+  end-of-conversion and end-of-sequence flags are never set, the result keeps its old value, and no interrupt or
+  transfer request comes. The image's own stop or disable of the converter ends a held conversion as on the chip (no
+  result). After that a `sticky` arm holds the next conversion of that signal again; a once arm is spent.
+- Arguments: `{signal?, keyed?, at_us | in_us, sticky?, keep_over_reset?}`: `signal` one of supply, forward, reverse, pa_current, pa_temp
+  (sensor.raw's names), or any (the default: the next conversion of any signal); `keyed` (default false): only a
+  conversion made while RF is on (key.log's key 1 with the bias on) is held; `at_us` emulated us since boot or `in_us`
+  from now (default now; a time already past arms at once); `sticky` (default false); `keep_over_reset` (default
+  false): the arm stays over an MCU reset (the image's RESTART, a software or watchdog reset), so the first matching
+  conversion after the boot is held; a hold in progress ends at the reset (the converter resets: end_by reset). A
+  power-on drops the arm always.
+- `{clear: true}` (fixture_options "clear"): ends a hold at once (the held conversion then completes as usual) and
+  drops the arm. `{read: true}`: the record.
+- Answer: arm: `{state: "armed", signal, keyed, at_us, sticky, keep_over_reset, armed_at_us}`; clear: `{cleared, state_before}` (none,
+  armed, held); read: `{state: none | armed | held | ended, signal, keyed, at_us, sticky, keep_over_reset, armed_at_us, held_signal,
+  held_at_us, ended_at_us, end_by: null | stop | disable | clear | reset, holds, adstart}`. `holds` counts the held
+  conversions since the arm; `adstart` is the converter's start bit now (1 while held).
+- Refusals: "unknown argument: ..."; "signal must be one of ... or any"; "keyed, sticky and keep_over_reset must be true or false";
+  "give at most one of at_us or in_us"; "at_us must be a non-negative integer" (or in_us); "read must be true and
+  alone"; "a conversion is held: {clear: true} first" (an arm while one is held).
+- Limits: only the main sensor converter; the second converter and the internal channels are not held. An MCU reset
+  ends a hold (end_by reset) and drops the arm unless keep_over_reset; a power-on drops both. A hw.trace event `{kind: "adc_stall", channel, rank,
+  sticky}` marks the hold while hw.trace runs.
+
 ## `sensor.raw`
 
 - Arguments: `signal` supply, forward, reverse, pa_current or pa_temp; `value` (integer >= 0, the raw conversion

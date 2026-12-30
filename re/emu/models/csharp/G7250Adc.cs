@@ -78,6 +78,75 @@ namespace Antmicro.Renode.Peripherals.Analog
         private int startChannel = -1;
         private string lastConvEvent = "";
         public ulong ConvTraced { get { return convTraced; } }
+
+        // ---- adc.stall (2026-12-30, gate through the coordinator, for fw-m4's ADC wait finding): an ADC1 conversion that
+        // never ends, on demand. Armed with a channel (or any), a start (at a time, and optionally only while RF is on:
+        // keyed) and sticky (every later matching conversion hangs too) or once. At the first matching conversion after
+        // the start the conversion is held: ADSTART stays 1, EOC and EOS are never set, DR keeps its old value, no
+        // interrupt and no DMA request. ADSTP or ADDIS ends it the chip's way (ADSTART reads 0, no result); after that a
+        // sticky arm hangs the next matching conversion again, and a once arm is spent. {clear} ends a stall at once:
+        // the held conversion then completes as usual. An MCU reset ends a hold and drops the arm unless keep_over_reset;
+        // a power-on drops both always (PowerOnDone clears keep_over_reset first).
+        private bool stArmed, stSticky, stKeyed, stHeld, stKeep;
+        private int stChannel = -1, stHeldChannel = -1;
+        private double stAtUs, stArmedAtUs = -1, stHeldAtUs = -1, stEndedAtUs = -1;
+        private string stEndBy = "";
+        private ulong stCount;
+        private double NowUs() { return machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds; }
+        public string AdcStallArm(int channel, bool keyed, double atUs, bool sticky, bool keep)
+        {
+            lock(sync)
+            {
+                if(stHeld) return "err a conversion is held: {clear: true} first";
+                if(channel < -1 || channel > 19) return "err channel 0 to 19, or -1 for any";
+                stArmed = true; stSticky = sticky; stKeyed = keyed; stChannel = channel; stAtUs = atUs; stKeep = keep;
+                stArmedAtUs = NowUs(); stHeldAtUs = -1; stEndedAtUs = -1; stEndBy = ""; stCount = 0; stHeldChannel = -1;
+                return "ok " + stArmedAtUs.ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
+        public string AdcStallClear()
+        {
+            string was;
+            lock(sync)
+            {
+                was = stHeld ? "held" : stArmed ? "armed" : "none";
+                bool resume = stHeld && running;
+                if(stHeld) { stHeld = false; stEndedAtUs = NowUs(); stEndBy = "clear"; }
+                stArmed = false;
+                if(resume) { ArmNext(); timer.Enabled = true; }
+            }
+            return "ok " + was;
+        }
+        public string AdcStallRecord()
+        {
+            lock(sync)
+            {
+                string st = stHeld ? "held" : stArmed ? "armed" : stCount > 0 ? "ended" : "none";
+                Func<double, string> t = x => x < 0 ? "null" : x.ToString("F0", System.Globalization.CultureInfo.InvariantCulture);
+                return "{\"state\": \"" + st + "\", \"channel\": " + stChannel + ", \"keyed\": " + (stKeyed ? "true" : "false")
+                    + ", \"at_us\": " + t(stAtUs) + ", \"sticky\": " + (stSticky ? "true" : "false") + ", \"keep_over_reset\": " + (stKeep ? "true" : "false")
+                    + ", \"armed_at_us\": " + t(stArmedAtUs)
+                    + ", \"held_channel\": " + stHeldChannel + ", \"held_at_us\": " + t(stHeldAtUs) + ", \"ended_at_us\": " + t(stEndedAtUs)
+                    + ", \"end_by\": " + (stEndBy == "" ? "null" : "\"" + stEndBy + "\"") + ", \"holds\": " + stCount
+                    + ", \"adstart\": " + ((Cr & ADSTART) != 0 ? 1 : 0) + "}";
+            }
+        }
+        // under the lock: does this conversion hang?
+        private bool StallHere(int ch)
+        {
+            if(!stArmed || (stChannel >= 0 && ch != stChannel)) return false;
+            if(stKeyed && (rfOn == null || !rfOn())) return false;
+            if(NowUs() < stAtUs) return false;
+            stHeld = true; stHeldChannel = ch; stHeldAtUs = NowUs(); stEndedAtUs = -1; stEndBy = ""; stCount++;
+            if(!stSticky) stArmed = false;
+            return true;
+        }
+        // under the lock: ADSTP or ADDIS while held
+        private void StallEnded(string by)
+        {
+            if(!stHeld) return;
+            stHeld = false; stEndedAtUs = NowUs(); stEndBy = by;
+        }
         public string LastConvEvent { get { return lastConvEvent; } }
 
         public G7250Adc(IMachine machine, double referenceVoltage = 3.3, long conversionRate = 20000)
@@ -219,7 +288,7 @@ namespace Antmicro.Renode.Peripherals.Analog
         // puts every field back as built (the registers, the raw readings from sensor.set, the input voltages as the
         // PA plant published them at the start); Reset then drops the interrupt and DMA lines.
         public void PowerOnCleanup() { lock(sync) timer.Enabled = false; }
-        public void PowerOnDone() { ClearRawWords(); Reset(); }
+        public void PowerOnDone() { ClearRawWords(); lock(sync) stKeep = false; Reset(); }
 
         public void Reset()
         {
@@ -231,6 +300,8 @@ namespace Antmicro.Renode.Peripherals.Analog
                 adc1[0x08 / 4] = DEEPPWD;     // CR reset value: deep power-down
                 adc2[0x08 / 4] = DEEPPWD;
                 isr = 0; dr = 0; rank = 0; running = false; conversions = 0; convTraced = 0; startChannel = -1;
+                // an MCU reset ends a hold (the converter resets); keep_over_reset keeps the arm for the next boot's conversions
+                if(stHeld || stArmed) { bool had = stHeld; stHeld = false; if(!stKeep) stArmed = false; if(had) { stEndedAtUs = NowUs(); stEndBy = "reset"; } }
                 // the bench's raw words are the sensors' voltages: an MCU reset keeps them (ClearRawWords at power-on)
                 timer.Enabled = false;
             }
@@ -287,49 +358,60 @@ namespace Antmicro.Renode.Peripherals.Analog
         // one conversion per timer event (virtual time)
         private void Conversion()
         {
-            bool dma, stop = false;
+            bool dma = false, stop = false, held = false;
             string pend = null;
             lock(sync)
             {
-                if(!running) { timer.Enabled = false; return; }
+                if(!running || stHeld) { timer.Enabled = false; return; }
                 int n = SeqLength();
                 int ch = SeqChannel(rank);
-                uint dmngt = Cfgr & 3;
-                uint res = Convert(ch);
-                bool written = true;
-                if((isr & EOC) != 0 && dmngt == 0)
+                if(StallHere(ch))
                 {
-                    isr |= OVR;
-                    if((Cfgr & (1u << 12)) != 0) dr = res;           // OVRMOD = 1: overwrite
-                    else written = false;
+                    timer.Enabled = false;
+                    // the held conversion: no result, no flag, no request (its hw.trace event outside the lock)
+                    pend = "\"kind\": \"adc_stall\", \"channel\": " + ch + ", \"rank\": " + rank + ", \"sticky\": " + (stSticky ? "true" : "false");
+                    held = true;
                 }
-                else dr = res;
-                if(convTrace && convTraced < ConvTraceCap)
+                else
                 {
-                    convTraced++;
-                    pend = "\"kind\": \"adc_conv\", \"channel\": " + ch + ", \"sq1_at_start\": " + startChannel + ", \"rank\": " + rank
-                        + ", \"value\": " + res + ", \"written\": " + (written ? "true" : "false")
-                        + ", \"keyed_only\": " + (ch >= 0 && ch < raws.Length && raws[ch] < 0 && rawsKeyed[ch] >= 0 ? "true" : "false");
-                }
-                isr |= EOC | EOSMP;
-                conversions++;
-                rank++;
-                if(rank >= n)
-                {
-                    rank = 0;
-                    isr |= EOS;
-                    if((Cfgr & CONT) == 0)
+                    uint dmngt = Cfgr & 3;
+                    uint res = Convert(ch);
+                    bool written = true;
+                    if((isr & EOC) != 0 && dmngt == 0)
                     {
-                        running = false;
-                        Cr &= ~ADSTART;
-                        timer.Enabled = false;
-                        stop = true;
+                        isr |= OVR;
+                        if((Cfgr & (1u << 12)) != 0) dr = res;           // OVRMOD = 1: overwrite
+                        else written = false;
                     }
+                    else dr = res;
+                    if(convTrace && convTraced < ConvTraceCap)
+                    {
+                        convTraced++;
+                        pend = "\"kind\": \"adc_conv\", \"channel\": " + ch + ", \"sq1_at_start\": " + startChannel + ", \"rank\": " + rank
+                            + ", \"value\": " + res + ", \"written\": " + (written ? "true" : "false")
+                            + ", \"keyed_only\": " + (ch >= 0 && ch < raws.Length && raws[ch] < 0 && rawsKeyed[ch] >= 0 ? "true" : "false");
+                    }
+                    isr |= EOC | EOSMP;
+                    conversions++;
+                    rank++;
+                    if(rank >= n)
+                    {
+                        rank = 0;
+                        isr |= EOS;
+                        if((Cfgr & CONT) == 0)
+                        {
+                            running = false;
+                            Cr &= ~ADSTART;
+                            timer.Enabled = false;
+                            stop = true;
+                        }
+                    }
+                    dma = dmngt == 1 || dmngt == 3;
+                    if(running) ArmNext();
                 }
-                dma = dmngt == 1 || dmngt == 3;
-                if(running) ArmNext();
             }
             if(pend != null) TraceConv(pend);
+            if(held) return;
             if(dma) { DmaRequest.Unset(); DmaRequest.Set(); }
             UpdateIrq();
             if(stop) UpdateIrq();
@@ -412,8 +494,8 @@ namespace Antmicro.Renode.Peripherals.Analog
             if((cr & ADVREGEN) != 0 && (cr & DEEPPWD) == 0) isr |= LDORDY; else isr &= ~LDORDY;
             if((value & ADCAL) != 0) { /* calibration completes at once: ADCAL reads 0 */ }
             if((value & ADEN) != 0 && (cr & ADVREGEN) != 0) { cr |= ADEN; isr |= ADRDY; }
-            if((value & ADDIS) != 0) { cr &= ~(ADEN | ADSTART); running = false; timer.Enabled = false; }
-            if((value & ADSTP) != 0) { cr &= ~ADSTART; running = false; timer.Enabled = false; }
+            if((value & ADDIS) != 0) { cr &= ~(ADEN | ADSTART); running = false; timer.Enabled = false; StallEnded("disable"); }
+            if((value & ADSTP) != 0) { cr &= ~ADSTART; running = false; timer.Enabled = false; StallEnded("stop"); }
             if((value & ADSTART) != 0 && (cr & ADEN) != 0 && !running)
             {
                 cr |= ADSTART;
