@@ -70,19 +70,31 @@ pub fn first_of<T>(tries: u32, mut f: impl FnMut() -> Option<T>) -> Option<T> {
 pub struct LimitsGap {
     /// The previous step's time while armed or keyed, us; `None` after a step that was neither.
     last_us: Option<u32>,
+    /// The previous step's time, live or not, us.
+    prev_us: Option<u32>,
     max_us: u32,
 }
 
 impl LimitsGap {
     pub const fn new() -> Self {
-        LimitsGap { last_us: None, max_us: 0 }
+        LimitsGap { last_us: None, prev_us: None, max_us: 0 }
     }
 
-    /// A limits step at `now_us` (a u32 us clock, wrapping); `live`: armed or keyed at this step.
-    pub fn step(&mut self, now_us: u32, live: bool) {
+    /// A limits step at `now_us` (a u32 us clock, wrapping); `live`: armed or keyed at this step;
+    /// `edge_us`: when the radio last became armed or keyed (the board's arm or key on the same
+    /// clock). The first live step after a stretch that was not live counts its gap from the
+    /// later of the previous step and that edge (gate 602 N2): the time from the arm or the key
+    /// to the first limits step is a gap too. Before any step, nothing is counted.
+    pub fn step(&mut self, now_us: u32, live: bool, edge_us: u32) {
         if live {
-            if let Some(last) = self.last_us {
-                let gap = now_us.wrapping_sub(last);
+            let from = match (self.last_us, self.prev_us) {
+                (Some(last), _) => Some(last),
+                // The later of the previous step and the edge: the one nearer now.
+                (None, Some(prev)) => Some(if now_us.wrapping_sub(edge_us) < now_us.wrapping_sub(prev) { edge_us } else { prev }),
+                (None, None) => None,
+            };
+            if let Some(from) = from {
+                let gap = now_us.wrapping_sub(from);
                 if gap > self.max_us {
                     self.max_us = gap;
                 }
@@ -91,6 +103,7 @@ impl LimitsGap {
         } else {
             self.last_us = None;
         }
+        self.prev_us = Some(now_us);
     }
 
     /// The maximum since the last take, us, and a new period from now (the load line's field).
@@ -839,37 +852,62 @@ mod tests {
         assert_eq!(limits_input_cal(None, &with_fwd, 5, false).0.missing, m::ALL);
     }
 
+    /// Gate 602 N2: the first live step after a stretch that was not live counts from the later of
+    /// the previous step and the arm or key edge: an arm 1.5 ms after an idle step and the first
+    /// limits step 3 ms after the arm counts 3 ms, not the idle 4.5 ms, and not nothing.
+    #[test]
+    fn the_first_live_gap_counts_from_the_arm_or_the_key() {
+        let mut g = LimitsGap::new();
+        g.step(10_000, false, 0);
+        // The arm at 11_500, the first step live at 14_500.
+        g.step(14_500, true, 11_500);
+        assert_eq!(g.take(), 3_000, "from the arm");
+        // An edge older than the previous step: from the previous step.
+        let mut g = LimitsGap::new();
+        g.step(20_000, false, 5_000);
+        g.step(22_000, true, 5_000);
+        assert_eq!(g.take(), 2_000, "from the previous step, later than the edge");
+        // Before any step: nothing.
+        let mut g = LimitsGap::new();
+        g.step(30_000, true, 29_000);
+        assert_eq!(g.take(), 0);
+    }
+
     /// The limits-gap measure (gate on the net-task sections): armed or keyed gaps only, never
     /// across an idle stretch or from before the arm; the clock's wrap; the reset at the disarm
     /// and at each take (each load line its own period).
     #[test]
     fn the_limits_gap_counts_armed_or_keyed_gaps_only_and_restarts_at_each_line() {
+        // The arm at 101_500 (on the board, before the step that sees it live).
+        const EDGE: u32 = 101_500;
         let mut g = LimitsGap::new();
         // Unarmed: an idle sleep of 100 ms between steps is no gap.
-        g.step(1_000, false);
-        g.step(101_000, false);
+        g.step(1_000, false, EDGE);
+        g.step(101_000, false, EDGE);
         assert_eq!(g.take(), 0);
         // Armed from 101_500: the first live step starts the count, no gap from the idle one.
-        g.step(101_500, true);
-        assert_eq!(g.take(), 0, "no gap from before the arm");
-        g.step(103_500, true);
-        g.step(105_100, true);
-        g.step(112_300, true);
+        g.step(101_500, true, EDGE);
+        assert_eq!(g.take(), 0, "the first live step at the arm itself: no gap, none from before the arm");
+        g.step(103_500, true, EDGE);
+        g.step(105_100, true, EDGE);
+        g.step(112_300, true, EDGE);
         assert_eq!(g.take(), 7_200, "the longest live gap");
         assert_eq!(g.take(), 0, "reset at the take: the next line's period starts empty");
         // The take does not forget the last step: the next gap counts from it.
-        g.step(114_300, true);
+        g.step(114_300, true, EDGE);
         assert_eq!(g.take(), 2_000);
         // The disarm: a step neither armed nor keyed ends the count; the next live step starts it.
-        g.step(116_300, false);
-        g.step(190_000, true);
-        assert_eq!(g.take(), 0, "no gap across the unarmed stretch");
-        g.step(192_000, true);
+        g.step(116_300, false, EDGE);
+        // The re-arm at 189_000 (its edge): the first live step counts from it, not across the
+        // unarmed stretch (gate 602 N2).
+        g.step(190_000, true, 189_000);
+        assert_eq!(g.take(), 1_000, "from the re-arm, no gap across the unarmed stretch");
+        g.step(192_000, true, 189_000);
         assert_eq!(g.take(), 2_000);
         // The u32 us clock's wrap (71.6 min): the gap is the wrapping difference.
         let mut g = LimitsGap::new();
-        g.step(u32::MAX - 999, true);
-        g.step(1_000, true);
+        g.step(u32::MAX - 999, true, EDGE);
+        g.step(1_000, true, EDGE);
         assert_eq!(g.take(), 2_000, "across the wrap");
     }
 

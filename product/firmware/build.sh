@@ -197,6 +197,8 @@ echo "== flash erase and program run from RAM"
 sh board/check-ramfunc.sh "$out/g7250-boot.elf"
 sh board/check-ramfunc.sh "$out/g7250-app-a.elf"
 sh board/check-ramfunc.sh "$out/g7250-app-b.elf"
+# The flash wait loop's poll against MIN_POLL_CYCLES, the stopped counter's bound (gate 596 N1).
+python3 board/check-flash-poll.py crates/safety/src/flash_wait.rs "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
 echo "== fault-tolerant flash read: nothing leaves the FAULTMASK window (R0)"
 python3 board/check-faultmask.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"

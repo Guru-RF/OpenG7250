@@ -2704,12 +2704,6 @@ mod tests {
         assert_eq!(rf.log.len(), 3, "nothing after");
     }
 
-    /// emu's KT 100 case (an unkey 99.3 ms after the image's read; gate: across the arrival's
-    /// phase within a ms tick, both bounds, KT 100 and 500). The board's clocks as they are: the
-    /// packet stamped with the floor ms of its read (net.rs read_1027, t.as_millis()), the tick
-    /// called with the floor ms of its own time (check_ticked's crate::now_ms()), ticks every
-    /// SAFETY_TICK_DUE_US (2 ms) at any phase, up to 5 ms apart. Real times in us: the unkey never
-    /// comes at or before KT after the read, and always by KT + 10 ms.
     /// Gate's (3) on the stamp fix: a host model of read_1027's stamp against the arrival. A
     /// check starts (hp_may_read) at `c`; the chip is busy until `c + wait` (a kept 1029 BDMA
     /// read, about 800 us, or a deferred status send, about 60 us, or a preemption by the DRDY
@@ -2760,6 +2754,12 @@ mod tests {
         assert!(unkey_after(c + 800 + RSR_US, a, 100, 50) > 100_000, "the stamp after RSR: never early");
     }
 
+    /// emu's KT 100 case (an unkey 99.3 ms after the image's read; gate: across the arrival's
+    /// phase within a ms tick, both bounds, KT 100 and 500). The board's clocks as they are: the
+    /// packet stamped with the floor ms of its read (net.rs read_1027, t.as_millis()), the tick
+    /// called with the floor ms of its own time (check_ticked's crate::now_ms()), ticks every
+    /// SAFETY_TICK_DUE_US (2 ms) at any phase, up to 5 ms apart. Real times in us: the unkey never
+    /// comes at or before KT after the read, and always by KT + 10 ms.
     #[test]
     fn keyed_timeout_never_before_kt_after_the_read_at_any_phase_and_by_kt_plus_10_ms() {
         for kt in [100u32, 500] {

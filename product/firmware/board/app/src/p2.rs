@@ -144,6 +144,8 @@ pub struct P2 {
     pub dropped_reg_short: u64,
     /// The key path was keyed after the last call (to empty and arm the FIFO on a change).
     was_keyed: bool,
+    /// Armed or keyed at the last P2::note_live (the limits gap's live edge).
+    was_live: bool,
     /// The notices to every old owner within 5 s of its takeover (A2.4; g7250_radio::notice).
     notices: g7250_radio::notice::Notices,
     /// The status registers pushed on change with no event of their own (B8.2; radio::pushed).
@@ -249,6 +251,7 @@ impl P2 {
             addr_of_mut!((*p).margin_wait).write(g7250_radio::ddc::MarginWait::new());
             addr_of_mut!((*p).dropped_reg_short).write(0);
             addr_of_mut!((*p).was_keyed).write(false);
+            addr_of_mut!((*p).was_live).write(false);
             addr_of_mut!((*p).notices).write(g7250_radio::notice::Notices::new());
             addr_of_mut!((*p).pushed).write(g7250_radio::pushed::Pushed::new());
             addr_of_mut!((*p).tlm_clock).write(g7250_radio::telemetry::TlmClock::new());
@@ -278,7 +281,7 @@ impl P2 {
     /// names every field, with no `..`.
     #[allow(dead_code)]
     fn _every_field_is_written(s: &Self) {
-        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, margin_wait: _, dropped_reg_short: _, was_keyed: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, max_slot_us: _, max_catchup_us: _, max_status_keyed_us: _, safety_tick_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
+        let P2 { session: _, setup_first: _, regs: _, rx_cal: _, tx: _, key: _, ddc0: _, seq_status: _, seq7250: _, unasked: _, answer_limits: _, refused: _, status_clock: _, tlm_valid_next: _, link_ok: _, dropped_reg_from_7250: _, dropped_not_owner: _, duc_iq_ignored: _, duc_foreign: _, subnet: _, duc_not_tx: _, gaps_1027: _, gaps_1029: _, duc_stream: _, margin_wait: _, dropped_reg_short: _, was_keyed: _, was_live: _, notices: _, pushed: _, tlm_clock: _, event_batch: _, max_events_us: _, max_send_us: _, max_slot_us: _, max_catchup_us: _, max_status_keyed_us: _, safety_tick_us: _, takeovers: _, takeover_log: _, dropped_record: _, update_in_progress: _, trial: _, reset_under_way: _, last_update_answer: _, hp_gap: _, phase_mismatch: _, notes: _, port_conflict: _, takeover_entries: _ } = s;
     }
 
     /// Open the P2 sockets (Table B2-1). Port 1028 is never opened (0017).
@@ -1006,6 +1009,7 @@ impl P2 {
                     let (_, fe_changed) = g7250_radio::frontend::high_priority(&mut self.regs.frontend, &mut self.key, p, now, &mut self.tx, &ctx, &mut rf);
                     // A3.6 "Stall while keyed" (0147 (b)): the key path's stamps, atomics only.
                     crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
+        self.note_live();
                     if fe_changed {
                         self.push_frontend();
                     }
@@ -1060,7 +1064,11 @@ impl P2 {
                 self.dropped_reg_from_7250 += 1; // another G7250
                 return;
             }
-            g7250_radio::regport::Received::Handled { owner, ans } => (owner, ans),
+            g7250_radio::regport::Received::Handled { owner, ans } => {
+                // A TX_ARM write may have armed (the only arm: regmap's TX_ARM, on port 7250).
+                self.note_live();
+                (owner, ans)
+            }
         };
         // An accepted FAULT_CLEAR (A3.5 "Clearing"): the board's latch clears with the same rule;
         // the registers then follow it (sync_faults pushes the change).
@@ -1143,10 +1151,24 @@ impl P2 {
         // A3.6 "Stall while keyed" (0147 (b)): the key path's stamps after its tick (a key that
         // landed or an unkey), atomics only.
         crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
+        self.note_live();
         if changed {
             self.sync_tx_state(chip, now);
             self.update_stream_status(chip);
         }
+    }
+
+    /// The radio became armed or keyed since the last call: the limits gap's live edge
+    /// (telemetry::live_edge; gate 602 N2). Called where either can rise: after each key path
+    /// stamp (High Priority packet, tick_key, rf_off_pass) and after a register write on 7250 (the
+    /// arm). Out of line: four callers.
+    #[inline(never)]
+    fn note_live(&mut self) {
+        let live = self.tx.state() != g7250_safety::tx::ArmState::Disarmed || self.key.keyed_or_keying();
+        if live && !self.was_live {
+            crate::telemetry::live_edge();
+        }
+        self.was_live = live;
     }
 
     /// A CH394 reset is about to start (net.rs before_chip_reset): the link is taken as down and a
@@ -1308,7 +1330,13 @@ impl P2 {
         // One packet at a time, the safety tick between (gate on the net-task sections, 30 Dec):
         // beside a DUC stream the slot's four packets, 3.2 ms of SPI and over 6.4 ms under the
         // DRDY load, were one stretch with no limit check. Each packet's data ends before the
-        // tick (complete), so the tick's own sends find the bus free.
+        // tick (complete), so the tick's own sends find the bus free. Against 1027's 10 ms bound
+        // beside a DUC stream (spec 4358a9a0; the only case of four packets), gate 600 N1: four
+        // packets, 4 x 794 us of SPI, and up to three ticks between (step_tick_key_us and
+        // step_tick_limits_us each, measured on emu), about 3.2 ms plus the ticks unloaded and
+        // twice that under a 51 % DRDY load: under 10 ms while each tick stays under about 0.6
+        // ms loaded; GET_STATS hp_gap_beside_us on this tree measures it (emu, before a keying
+        // build).
         for i in 0..packets {
             if i != 0 {
                 self.slot_tick(chip);
@@ -1731,6 +1759,7 @@ impl P2 {
         let mut rf = crate::BoardRf;
         let _ = self.key.tick(now, self.regs.keyed_timeout_ms, self.regs.tx_time_in_force(), &mut self.tx, &mut rf);
         crate::backstop::stamp_key(self.key.last_hp_ms(), self.key.keyed_or_keying(), self.regs.keyed_timeout_ms);
+        self.note_live();
         let kctx = self.key_ctx(&[]);
         let _ = self.key.poll_relays(now, &mut self.tx, &kctx, &mut rf);
         let iq_silent = duc(|f| f.silent_since(now.saturating_sub(1)));

@@ -18,11 +18,21 @@
 //! call into flash (board/check-ramfunc.sh).
 
 /// The fewest core cycles one poll of the wait loop can take before the give-up: the IWDG key
-/// write and its record (WdgGap::refreshed), two reads of CYCCNT, the give-up test, the pin
-/// sampler's test and the FLASH_SR1 read with its BSY test. On 357e1353's images that path is 43
-/// instructions with three device accesses (flash_erase_from_ram 0x24000092 to 0x2400020e); the
-/// Cortex-M7 issues at most two a cycle, so at least 22 cycles. 16 leaves room for a shorter
-/// build of the same loop.
+/// write and its record (WdgGap::refreshed), two reads of CYCCNT, the poll count, the give-up
+/// test, the pin sampler's test and the FLASH_SR1 read with its BSY test. In RAM, masked, the
+/// sampler off: on b96e5127's images that shortest path is 39 instructions in both routines
+/// (flash_erase_from_ram, flash_program_from_ram; boot stage and slots alike), 11 of them loads
+/// and stores; the Cortex-M7 issues at most two a cycle, so at least 20 cycles. 16 is under that,
+/// with room for a shorter build of the same loop; board/check-flash-poll.py checks every built
+/// image against this constant (gate 596 N1), so a build whose loop got shorter fails.
+///
+/// The stopped counter's bound, then: the give-up after LIMIT_CYCLES / 16 + 1 polls (8 s at 64 MHz:
+/// 32 000 001 polls). At the fastest poll that is 8 s x 39 / 32, about 10 s; at the emulator's
+/// slowest pre-give-up poll so far, 43 instructions at one a cycle, 21.5 s; with the A3.6b sampler
+/// on and every pin judged (about 360 instructions a poll, six pins of about 45 with four GPIO
+/// reads each), about 180 s at one instruction a cycle, on the order of 250 s on the core with
+/// the GPIO reads' wait states. After the give-up the IWDG is no longer fed: its reset 2 s later
+/// if the operation never ends.
 pub const MIN_POLL_CYCLES: u32 = 16;
 
 /// The cycles waited: the cycle counter's difference `cycles`, or `polls` x [`MIN_POLL_CYCLES`]

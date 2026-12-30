@@ -2787,6 +2787,10 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                     // GET_SENSORS_RAW (0098): the cached sensor words.
                     let mut raw_buf = [0u8; 5 + 5 * g7250_proto::mgmt::payload::SENSOR_RAW_LEN];
                     let raw_n = crate::telemetry::sensors_raw_reply(now, &mut raw_buf);
+                    // Taken before the request's tick points: a tick can disarm or unkey but never
+                    // arm (the arm is only regmap's TX_ARM write on 7250, which check_ticked never
+                    // reads; pinned in forbidden.rs, gate 601 N1), so `armed` can only be stale
+                    // toward armed, the stricter side for every check that reads it.
                     let p2_session = p2.session.running();
                     let armed = p2.tx.state() != g7250_safety::tx::ArmState::Disarmed;
                     // The request's tick points (Ctx::tick; gate on the net-task sections, 30 Dec):

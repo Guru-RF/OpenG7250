@@ -266,6 +266,15 @@ static CAL: ThreadMutex<Option<g7250_radio::calset::PSen1>> = ThreadMutex::new(c
 /// (g7250_radio::telemetry::LimitsGap; gate on the net-task sections). Net task only.
 static LIMITS_GAP: ThreadMutex<g7250_radio::telemetry::LimitsGap> = ThreadMutex::new(core::cell::RefCell::new(g7250_radio::telemetry::LimitsGap::new()));
 
+/// When the radio last became armed or keyed, on the backstop's clock (P2::note_live; gate 602
+/// N2): the first live limits step's gap counts from it.
+static LIVE_EDGE_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The radio became armed or keyed now (P2::note_live).
+pub fn live_edge() {
+    LIVE_EDGE_US.store(crate::backstop::now_us(), core::sync::atomic::Ordering::Relaxed);
+}
+
 /// The limits gap's maximum since the last call, us, and a new period (the load line's field).
 pub fn take_limits_gap_max_us() -> u32 {
     LIMITS_GAP.lock(|g| g.borrow_mut().take())
@@ -341,7 +350,7 @@ pub fn fwd_window<R>(f: impl FnOnce(&mut g7250_radio::fwd_window::FwdWindows) ->
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
     // The step's time for the limits-gap measure, first, on the backstop's clock (armed or keyed).
     let live = tx.state() != g7250_safety::tx::ArmState::Disarmed || key.keyed_or_keying();
-    LIMITS_GAP.lock(|g| g.borrow_mut().step(crate::backstop::now_us(), live));
+    LIMITS_GAP.lock(|g| g.borrow_mut().step(crate::backstop::now_us(), live, LIVE_EDGE_US.load(core::sync::atomic::Ordering::Relaxed)));
     // The limits take a new reading at every safety tick (fresh); the registers keep the published
     // one at its 10 ms cadence (latest, B9.4), as before.
     let raw = fresh();

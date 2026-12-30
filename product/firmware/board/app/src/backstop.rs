@@ -66,10 +66,18 @@ pub fn counter() -> u32 {
 pub fn now_us() -> u32 {
     let ms = COUNTER.load(Relaxed);
     let us = tim6_us();
+    let wrapped = embassy_stm32::pac::TIM6.sr().read().uif();
     let again = COUNTER.load(Relaxed);
     // The ms stepped between the reads: TIM6 is read again inside the new ms (no loop: backstop.rs
     // holds none; a second step within the few cycles of a read cannot come).
-    let (ms, us) = if again == ms { (ms, us) } else { (again, tim6_us()) };
+    if again != ms {
+        return again.wrapping_mul(1_000).wrapping_add(tim6_us().min(999));
+    }
+    // TIM6 wrapped but its interrupt has not stepped COUNTER yet (the cycles to its entry, or a
+    // masked section around the read): its update flag is still set. A low count read with the
+    // flag set is in the next ms (gate 602 N1: else up to 1 ms early); a high one was read
+    // before the wrap.
+    let ms = if wrapped && us < 500 { ms.wrapping_add(1) } else { ms };
     ms.wrapping_mul(1_000).wrapping_add(us.min(999))
 }
 

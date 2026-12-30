@@ -4066,13 +4066,13 @@ fn the_limits_gap_is_stamped_first_in_limits_step_on_the_backstop_clock_and_rese
     let t = board_code("app/src/telemetry.rs");
     assert_eq!(t.matches("#[inline(never)]pubfnlimits_step(").count(), 1, "out of line: the symbol every step passes, emu's probe point (gate 588 N1)");
     let body = fn_body(&t, "pubfnlimits_step(");
-    assert!(body.starts_with("{letlive=tx.state()!=g7250_safety::tx::ArmState::Disarmed||key.keyed_or_keying();LIMITS_GAP.lock(|g|g.borrow_mut().step(crate::backstop::now_us(),live));"), "first in limits_step: {}", &body[..body.len().min(200)]);
+    assert!(body.starts_with("{letlive=tx.state()!=g7250_safety::tx::ArmState::Disarmed||key.keyed_or_keying();LIMITS_GAP.lock(|g|g.borrow_mut().step(crate::backstop::now_us(),live,LIVE_EDGE_US.load(core::sync::atomic::Ordering::Relaxed)));"), "first in limits_step: {}", &body[..body.len().min(200)]);
     assert_eq!(t.matches("LIMITS_GAP.lock(").count(), 2, "the step and the take only");
     let net = board_code("app/src/net.rs");
     assert_eq!(net.matches("crate::telemetry::take_limits_gap_max_us()").count(), 1);
     assert!(net.contains("server.stats.limits_gap_max_us=crate::telemetry::take_limits_gap_max_us()asu64;load_line(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps,&server.stats);"), "taken right before the line");
     let b = board_code("app/src/backstop.rs");
-    assert_eq!(fn_body(&b, "pubfnnow_us()->u32{"), "{letms=COUNTER.load(Relaxed);letus=tim6_us();letagain=COUNTER.load(Relaxed);let(ms,us)=ifagain==ms{(ms,us)}else{(again,tim6_us())};ms.wrapping_mul(1_000).wrapping_add(us.min(999))}");
+    assert_eq!(fn_body(&b, "pubfnnow_us()->u32{"), "{letms=COUNTER.load(Relaxed);letus=tim6_us();letwrapped=embassy_stm32::pac::TIM6.sr().read().uif();letagain=COUNTER.load(Relaxed);ifagain!=ms{returnagain.wrapping_mul(1_000).wrapping_add(tim6_us().min(999));}letms=ifwrapped&&us<500{ms.wrapping_add(1)}else{ms};ms.wrapping_mul(1_000).wrapping_add(us.min(999))}", "TIM6's pending update counted (gate 602 N1)");
 }
 
 /// Gate on the net-task sections (30 Dec): a management request's handling has tick points
@@ -4121,6 +4121,48 @@ fn the_1027_stamp_is_taken_after_sn_rx_rsr_shows_the_datagram_f82g() {
     assert!(r.contains("p2.cnc(chip,(d.src_ip,d.src_port),g7250_radio::session::CnC::HighPriority,&rx[..d.len],t.as_millis());"), "that stamp to the key path");
     let i = r.find(order).unwrap();
     assert!(r[..i].matches("chip.udp_recv_tail(").count() == 0, "no read before the stamp");
+}
+
+/// Gate 601 N1: a management request's context takes `armed` and `p2_session` before its tick
+/// points; that is safe because a tick can disarm or unkey but never arm. The arm is only
+/// regmap's TX_ARM write (write_tx_arm), reached through the register port on 7250, which
+/// check_ticked (1027, the key path, the limits) never reads.
+#[test]
+fn a_tick_can_disarm_but_never_arm_601() {
+    let mut arms = 0;
+    for dir in ["crates/radio/src", "crates/safety/src", "board/app/src"] {
+        for e in std::fs::read_dir(firmware_root().join(dir)).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "rs") {
+                let c = code_of(&std::fs::read_to_string(&p).unwrap());
+                let prod = c.split("#[cfg(test)]").next().unwrap();
+                let n = prod.matches(".write_tx_arm(").count();
+                if n > 0 {
+                    assert!(p.ends_with("crates/radio/src/regmap.rs"), "{p:?}: an arm outside regmap's TX_ARM write");
+                }
+                arms += n;
+            }
+        }
+    }
+    assert_eq!(arms, 1, "one arm in production code: regmap's TX_ARM");
+    let net = board_code("app/src/net.rs");
+    let ticked = fn_body(&net, "fncheck_ticked(");
+    let read = fn_body(&net, "fnread_1027(");
+    for (name, body) in [("check_ticked", ticked), ("read_1027", read)] {
+        assert!(!body.contains("S7250") && !body.contains("regport"), "{name} reads no register port");
+    }
+}
+
+/// Gate 596 N1: every built image's flash wait loop is checked against MIN_POLL_CYCLES
+/// (board/check-flash-poll.py, from build.sh, the constant read from flash_wait.rs), so the poll
+/// count's bound on a stopped cycle counter cannot rest on a poll faster than the constant.
+#[test]
+fn every_image_s_flash_poll_is_checked_against_min_poll_cycles_596() {
+    let b = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
+    assert!(b.contains("python3 board/check-flash-poll.py crates/safety/src/flash_wait.rs \"$out/g7250-boot.elf\" \"$out/g7250-app-a.elf\" \"$out/g7250-app-b.elf\""));
+    let c = std::fs::read_to_string(firmware_root().join("board/check-flash-poll.py")).unwrap();
+    assert!(c.contains("pub const MIN_POLL_CYCLES: u32 = (\\d+);"), "the constant read from the source");
+    assert!(c.contains("if cycles < min_cycles:"), "and the build failed under it");
 }
 
 /// The ADC1 waits (telemetry.rs `wait`: calibration, ready, every conversion) test their
