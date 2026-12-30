@@ -1043,6 +1043,19 @@ mod dl1_tests {
     /// service count's span 583 (its TIM6 reads at 83 and 666). 987f7d80's: 663, 142 (e7793681's
     /// shed path) and 574 (its reads at 47 and 621).
     const EMU_DDC0_NOW: Cost = Cost { serve: 745, shed: 153, service: 583 };
+    /// This build's shed entry, instructions (cycles at one a cycle), from its static count
+    /// (.work drdy_count_times.py on its emu-ddc0 slot A image, the watch running, so the
+    /// shed-loss count's DrdyWatch::shed and RING.push_lost are in it): the CYCCNT line's 167.
+    const SHED_ENTRY: u64 = 167;
+    /// The radio's factor on the shed path, stated, not measured (flash and peripheral wait
+    /// states: the EXTI, DWT or TIM6 and GPIO accesses, the ring's and the watch's RAM): 3/2,
+    /// until the measurement build's bench check measures it. The floor below is the lowest over
+    /// SHED_ENTRY to SHED_ENTRY x 3/2.
+    const RADIO_FACTOR: (u64, u64) = (3, 2);
+    /// The 900-us-entry storm's floor, per mille of every 8 ms to thread mode: the lowest the
+    /// sweep finds over this build's shed costs (16.81 % on the CYCCNT line, 167 to 250), taken
+    /// down to whole per mille. Item 8's (f) duty (tb) is set to it.
+    const FLOOR_8MS_PERMILLE: u64 = 168;
     const EMU_DDC0_987F: Cost = Cost { serve: 663, shed: 142, service: 574 };
     /// The emulator's time against its instruction count, as 987f7d80's T-B10-56 shows it: 13.6 %
     /// shed by a service count of 574 instructions, 500/0.864 = 579 us a ms against 430 counted at
@@ -1104,6 +1117,23 @@ mod dl1_tests {
                 assert!(sum >= len as u64 * 64_000 * 23 / 100, "{sum} in {len} ms: {:?}", r.thread);
             }
         }
+        // Gate on the shed-loss count (DrdyWatch::shed, RING.push_lost): the same floor and shares
+        // over this build's shed costs, from its static count to the radio's stated factor on it,
+        // and at 040ac513's 153 they were judged with.
+        for shed in core::iter::once(153u64).chain(SHED_ENTRY..=SHED_ENTRY * RADIO_FACTOR.0 / RADIO_FACTOR.1) {
+            let c = Cost { shed, ..c };
+            let r = model(Count::Both, c, 48_000, 20);
+            let floor = 64_000 - DRDY_VECTOR_CAP_US as u64 * 64 - 2 * (c.serve + 22);
+            for (i, &t) in r.thread.iter().enumerate().skip(1) {
+                assert!(t >= floor, "shed {shed}, slice {i}: {t} cycles, floor {floor}: {:?}", r.thread);
+            }
+            for len in [4usize, 8] {
+                for w in r.thread[1..].windows(len) {
+                    let sum: u64 = w.iter().sum();
+                    assert!(sum >= len as u64 * 64_000 * 23 / 100, "shed {shed}: {sum} in {len} ms: {:?}", r.thread);
+                }
+            }
+        }
         // Normal streaming (a block about 10 % of a period): nothing shed.
         let calm = model(Count::Both, Cost { serve: 130, shed: 400, service: 100 }, 48_000, 10);
         assert_eq!(calm.shed, 0);
@@ -1124,10 +1154,13 @@ mod dl1_tests {
         let per_slice = model(Count::WholePerSlice, Cost { serve: 57_600, shed: 400, service: 0 }, 48_000, 40);
         let starved: u64 = per_slice.thread[2..].iter().sum();
         assert!(starved < 38 * 64_000 / 4, "as on 52fcfaa7: thread mode under a quarter: {:?}", per_slice.thread);
-        // Thread mode keeps at least 19 % of every 8 ms (gate 532's (3); 35 % with the 500 us
-        // carried): a block past the cap is paid for at 750 us a slice, so one comes about every
-        // 1.2 ms and the cap's 25 % is reached only over longer windows; a slice alone may hold a
-        // block whole.
+        // Thread mode keeps at least 19 % of every 8 ms at shed entries of 400 and 100 cycles
+        // (gate 532's (3); 35 % with the 500 us carried): a block past the cap is paid for at 750
+        // us a slice, so one comes about every 1.2 ms and the cap's 25 % is reached only over
+        // longer windows; a slice alone may hold a block whole. Each shed's time counts into the
+        // bucket, so between about 120 and 282 cycles a shed the 900 us entries come back sooner
+        // and the share dips below 19 % (153, 040ac513's: 18.4 %): at this build's costs the floor
+        // is FLOOR_8MS_PERMILLE, the lowest over its sweep (gate: (x), the floor as measured).
         for shed in [400u64, 100] {
             let run = model(Count::Both, Cost { serve: 57_600, shed, service: 0 }, 48_000, 40);
             for w in run.thread[2..].windows(8) {
@@ -1138,6 +1171,17 @@ mod dl1_tests {
             // block is never read past the cap (drdy_serve_again).
             assert!(run.gap_max <= 57_600 + 2 * (shed + 22) + 22, "shed {shed}: gap {} cycles", run.gap_max);
         }
+        let mut lowest = u64::MAX;
+        for shed in SHED_ENTRY..=SHED_ENTRY * RADIO_FACTOR.0 / RADIO_FACTOR.1 {
+            let run = model(Count::Both, Cost { serve: 57_600, shed, service: 0 }, 48_000, 40);
+            for w in run.thread[2..].windows(8) {
+                let sum: u64 = w.iter().sum();
+                assert!(sum * 1_000 >= 8 * 64_000 * FLOOR_8MS_PERMILLE, "shed {shed}: {sum} in 8 ms, under {FLOOR_8MS_PERMILLE} per mille: {:?}", run.thread);
+                lowest = lowest.min(sum * 1_000 / (8 * 64_000));
+            }
+            assert!(run.gap_max <= 57_600 + 2 * (shed + 22) + 22, "shed {shed}: gap {} cycles", run.gap_max);
+        }
+        assert_eq!(lowest, FLOOR_8MS_PERMILLE, "the floor is the sweep's lowest, not a margin under it");
         // The carry: the vector's debt less the cap for each slice gone, never below 0, and a
         // counter that went back counts as many slices gone.
         assert_eq!((drdy_carry(7, 7, 900), drdy_carry(8, 7, 900), drdy_carry(9, 7, 900)), (900, 150, 0));
