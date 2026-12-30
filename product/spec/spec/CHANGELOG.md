@@ -7,7 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
-- T-A3-85 new (emulator; tb's row, draft, held): a failed sensor reading with emu's `adc.stall`
+- T-A3-85 (a), gate review 582 F1: RF off within 10 ms of the hold, flat; the alternative of a
+  detection time the firmware states is dropped, as nothing caps it (the simulated P-SEN-2's
+  detection time is 3000 ms); the firmware's conversion bound (about 1.2 ms on fw-m4's design)
+  named informatively.
+- T-A3-85 new (emulator; tb's row; gate review 582): a failed sensor reading with emu's `adc.stall`
   fixture, keyed with DUC I&Q: RF off within 10 ms of the hold, reason 4 with `LIMIT_SENSOR` and
   `LIMIT_STATUS` bit 16 + 9 whichever unkeys first, the `SENSOR_IMPLAUSIBLE` fault, the next key
   refused, recovery only after a reset (A3.9a item 1b; above Table A3-2). One test id more (612).
