@@ -3052,13 +3052,16 @@ fn the_ddc0_slot_runs_only_between_two_checks_of_1027_and_1029_the_first_empty_0
     assert_eq!(p2.matches("self.ddc0.pass_max(&mut board, &crate::rx::RING, &cal, want, rf_safe, max_packets, |p| {").count(), 1, "p2's one DDC0 pass, capped");
     assert_eq!(p2.matches("self.ddc0.pass(").count(), 0, "no uncapped DDC0 pass on the board");
     // The slot with its cap, and the keyed pause's drain from the tick with cap 0 (no send; 0142).
-    assert_eq!(p2.matches("self.ddc0_pass(chip, packets);").count(), 1, "the slot's pass");
+    assert_eq!(p2.matches("self.ddc0_pass(chip, 1);").count(), 1, "the slot's pass, one packet at a time");
     assert_eq!(p2.matches("self.ddc0_pass(chip, 0);").count(), 1, "the pause's drain");
     // The tick starts the keyed pause from the status, not only once a slot has seen it (emu's
     // prove run on 3e99a61f: keyed beside a DUC stream no slot came and the pause never started).
     assert!(p2.contains("if self.ddc0.paused() || g7250_radio::ddc::keyed_pause(self.regs.stream_status as u8) {\n            self.ddc0_pass(chip, 0);\n        }"));
     assert_eq!(p2.matches("self.ddc0_pass(").count(), 2);
-    assert!(p2.contains("pub fn ddc0_slot(&mut self, chip: &mut Chip) {\n        crate::wakes::count(crate::wakes::Net::Slots, 1);\n        let t = crate::now();\n        let packets = self.ddc0_slot_packets(t.as_millis());\n        self.ddc0_pass(chip, packets);\n        let _ = chip.complete();\n        let us = crate::since(t).as_micros();\n        self.max_slot_us = self.max_slot_us.max(us);\n        crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);\n    }"));
+    let p2_code = board_code("app/src/p2.rs");
+    let slot = fn_body(&p2_code, "pubfnddc0_slot(&mutself,chip:&mutChip){");
+    assert!(slot.starts_with("{crate::wakes::count(crate::wakes::Net::Slots,1);lett=crate::now();letpackets=self.ddc0_slot_packets(t.as_millis());foriin0..packets{ifi!=0{self.slot_tick(chip);}self.ddc0_pass(chip,1);let_=chip.complete();}letus=crate::since(t).as_micros();self.max_slot_us=self.max_slot_us.max(us);"), "one packet at a time, the safety tick between, each packet's data ended: {slot}");
+    assert_eq!(fn_body(&p2_code, "fnslot_tick(&mutself,chip:&mutChip){"), "{ifself.safety_tick_due(crate::now().as_micros()){self.tick_key(chip,crate::now_ms());self.tick_limits(chip,crate::now_ms());}}");
     // The slot's cap: four beside a DUC stream while DDC0 is first and unkeyed (1027 within 10 ms;
     // spec 4358a9a0), else one (the 2 ms bounds; ddc.rs asserts both). The stream by 0143's rule
     // (ddc::DucStream, host-tested in radio tests/read_bounds.rs).

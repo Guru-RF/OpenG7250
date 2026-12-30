@@ -1305,11 +1305,30 @@ impl P2 {
         crate::wakes::count(crate::wakes::Net::Slots, 1);
         let t = crate::now();
         let packets = self.ddc0_slot_packets(t.as_millis());
-        self.ddc0_pass(chip, packets);
-        let _ = chip.complete();
+        // One packet at a time, the safety tick between (gate on the net-task sections, 30 Dec):
+        // beside a DUC stream the slot's four packets, 3.2 ms of SPI and over 6.4 ms under the
+        // DRDY load, were one stretch with no limit check. Each packet's data ends before the
+        // tick (complete), so the tick's own sends find the bus free.
+        for i in 0..packets {
+            if i != 0 {
+                self.slot_tick(chip);
+            }
+            self.ddc0_pass(chip, 1);
+            let _ = chip.complete();
+        }
         let us = crate::since(t).as_micros();
         self.max_slot_us = self.max_slot_us.max(us);
         crate::net::pass_part(g7250_radio::mgmt::STEP_SLOT, us);
+    }
+
+    /// The safety tick between two packets of a slot, once due (net.rs check_ticked's tick without
+    /// its reads of 1027: beside a DUC stream 1027's bound is 10 ms, spec 4358a9a0): the key
+    /// path's tick, then the limits.
+    fn slot_tick(&mut self, chip: &mut Chip) {
+        if self.safety_tick_due(crate::now().as_micros()) {
+            self.tick_key(chip, crate::now_ms());
+            self.tick_limits(chip, crate::now_ms());
+        }
     }
 
     /// The slot's cap: ddc::DDC0_PER_SLOT_BESIDE_DUC while DDC0 is first beside a DUC stream
