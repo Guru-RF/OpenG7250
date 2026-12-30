@@ -1144,5 +1144,37 @@ class Marks0149(unittest.TestCase):
         self.assertFalse(r[next(k for k in r if "byte 30 bit 0 in a status packet near it" in k)][0])
 
 
+class Dl1Line(unittest.TestCase):
+    """The emu-ddc0 diagnostic builds' 'TEST dl1:' line, information beside the loss (openg7250, 30 Dec)."""
+    POS = "[42] TEST dl1: 3 2 1 4 0 9000 12 30 700 5 2 80 40 90 by_line_n=10/20/30/40 by_line_us=1/2/3/4"
+    KV = ("TEST dl1: shed_budget=3 shed_cap=2 shed_both=1 late=4 ring_dropped=0 entries=9000 entry_us=12 svc_us=30 "
+          "busy_peak_us=700 over_cap_ms=5 carry_ms=2 carry_peak_us=80 entry_max_us=40 svc_peak_us=90 "
+          "by_line_n=10/20/30/40 by_line_us=1/2/3/4")
+
+    def test_parse_both_forms(self):
+        for line in (self.POS, self.KV):
+            d = Z.parse_dl1(line)
+            self.assertEqual((d["shed_budget"], d["late"], d["svc_peak_us"]), (3, 4, 90))
+            self.assertEqual(d["by_line_n"], [10, 20, 30, 40])
+        self.assertIsNone(Z.parse_dl1("TEST other: 1 2"))
+
+    def test_sum_against_rx_lost(self):
+        d = Z.dl1_detail([], [Z.parse_dl1(self.POS)], {"rx_lost": 0}, {"rx_lost": 12})
+        self.assertIn("= 10 against rx_lost 12, difference (rx_lost less the sum) 2", d)
+        self.assertIn("line 10 alone 20", d)
+        self.assertIn("both 4", d)
+
+    def test_differences_with_a_line_before(self):
+        base = Z.parse_dl1("TEST dl1: 1 1 0 1 0 100 1 1 1 1 1 1 1 1 by_line_n=1/1/1/1 by_line_us=1/1/1/1")
+        d = Z.dl1_detail([base], [base, Z.parse_dl1(self.POS)], {"rx_lost": 5}, {"rx_lost": 12})
+        self.assertIn("= 7 against rx_lost 7, difference (rx_lost less the sum) 0 (over the run", d)
+
+    def test_absent(self):
+        self.assertIn("not given (no console.log)", Z.dl1_detail(None, None, {}, {}))
+        self.assertIn("not given (no 'TEST dl1:' line", Z.dl1_detail([], [], {}, {}))
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        self.assertIsNone(Z.dl1_lines(c))
+
+
 if __name__ == "__main__":
     unittest.main()

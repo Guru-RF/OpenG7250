@@ -597,6 +597,88 @@ def unkeyed_info(ctx, s0, s1, sent, tag: str):
         ctx.check(f"information (not judged): the path the image takes {tag}", True, f"duc_not_tx +{d_ntx} of {sent}: {path}")
 
 
+# ---- the emu-ddc0 diagnostic builds' 'TEST dl1:' console line (openg7250, 30 Dec): information beside the loss -----
+DL1_TAG = "TEST dl1:"
+DL1_NAMES = ("shed_budget", "shed_cap", "shed_both", "late", "ring_dropped", "entries", "entry_us", "svc_us",
+             "busy_peak_us", "over_cap_ms", "carry_ms", "carry_peak_us", "entry_max_us", "svc_peak_us", "by_line_n",
+             "by_line_us")
+DL1_SUM = ("shed_budget", "shed_cap", "shed_both", "late", "ring_dropped")  # against rx_lost
+DL1_BY_LINE = ("neither", "line 10 alone", "line 13 alone", "both")  # by_line_n's and by_line_us's order
+
+
+def _num(v: str):
+    try:
+        return int(v)
+    except ValueError:
+        try:
+            return float(v)
+        except ValueError:
+            return v
+
+
+def parse_dl1(line: str) -> dict | None:
+    """One 'TEST dl1:' line: its fields by name ('k=v' tokens by their name, bare tokens by DL1_NAMES' order; by_line_n
+    and by_line_us as four values a/b/c/d); None where the line is not one."""
+    i = line.find(DL1_TAG)
+    if i < 0:
+        return None
+    out, pos = {}, 0
+    for tok in line[i + len(DL1_TAG):].split():
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+        else:
+            while pos < len(DL1_NAMES) and DL1_NAMES[pos] in out:
+                pos += 1
+            if pos >= len(DL1_NAMES):
+                continue
+            k, v = DL1_NAMES[pos], tok
+        out[k] = [_num(x) for x in v.split("/")] if k.startswith("by_line") else _num(v)
+    return out
+
+
+def dl1_lines(ctx) -> list[dict] | None:
+    """Every 'TEST dl1:' line of the console (this boot), parsed; None where console.log is not offered."""
+    if "console.log" not in ctx.endpoint.get("fixtures", []):
+        return None
+    from .t_a3_emu import console_lines
+    try:
+        lines = console_lines(ctx)
+    except (Skip, Blocked):
+        return None
+    return [d for d in (parse_dl1(str(e.get("line", ""))) for e in lines) if d is not None]
+
+
+def dl1_detail(before: list[dict] | None, after: list[dict] | None, s0, s1) -> str:
+    """The run's last dl1 line beside the loss: shed_budget + shed_cap + shed_both + late + ring_dropped against
+    rx_lost, the difference named. With a dl1 line before the run as well, both sides over the run (differences);
+    else the line's sum against rx_lost at the run's end. by_line in DL1_BY_LINE's order."""
+    if after is None:
+        return "not given (no console.log)"
+    new = after[len(before or []):] if before is not None else after
+    if not new:
+        return "not given (no 'TEST dl1:' line: not an emu-ddc0 diagnostic build)"
+    last, base = new[-1], (before[-1] if before else None)
+
+    def total(d):
+        return None if any(not isinstance(d.get(k), (int, float)) for k in DL1_SUM) else sum(d[k] for k in DL1_SUM)
+    t1 = total(last)
+    if base is not None and t1 is not None and total(base) is not None:
+        ssum, lost, how = t1 - total(base), delta(s0, s1, "rx_lost"), "over the run (line differences, rx_lost risen)"
+    else:
+        ssum, lost, how = t1, (s1 or {}).get("rx_lost"), "the line's totals against rx_lost at the run's end"
+    diff = None if None in (ssum, lost) else lost - ssum
+    by = "; ".join(f"{k} " + ", ".join(f"{n} {v}" for n, v in zip(DL1_BY_LINE, last[k]))
+                   for k in ("by_line_n", "by_line_us") if isinstance(last.get(k), list))
+    fields = ", ".join(f"{k} {last[k]}" for k in DL1_NAMES if k in last and not k.startswith("by_line"))
+    return (f"{' + '.join(DL1_SUM)} = {ssum} against rx_lost {lost}, difference (rx_lost less the sum) {diff} ({how}); "
+            f"{fields}" + (f"; {by}" if by else "") + f"; {len(new)} dl1 line(s) in the run")
+
+
+def dl1_info(ctx, before, s0, s1, tag: str) -> None:
+    ctx.check(f"information (not judged): the emu-ddc0 diagnostic line (TEST dl1) beside the loss {tag}", True,
+              dl1_detail(before, dl1_lines(ctx), s0, s1))
+
+
 @test("T-B10-56")
 @item4_after("T-B10-56")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_56(ctx: Ctx):
@@ -611,12 +693,14 @@ def t_b10_56(ctx: Ctx):
     if not offered:
         raise Skip(EMU_DDC0)
     tag = "[unkeyed]"
+    dl0 = dl1_lines(ctx)
     with Host(ctx.net) as h:
         owner(ctx, h, 192, arm=False)
         w, s0, s1, sent = unkeyed_run(ctx, h, UNKEYED_S)
         h.stop()
     unkeyed_judged(ctx, w, s0, s1, tag, w.end)
     unkeyed_info(ctx, s0, s1, sent, tag)
+    dl1_info(ctx, dl0, s0, s1, tag)
     keyed_half(ctx, kmax)
 
 
@@ -664,6 +748,7 @@ def t_b10_57(ctx: Ctx):
         raise Skip("needs record tx bit 4 = 0 (TX not calibrated): this build has it set (the model unlocked); "
                    "the model locked or the emu-ddc0 build runs the row")
     tag = "[tx bit 4 = 0]"
+    dl0 = dl1_lines(ctx)
     with Host(ctx.net) as h:
         owner(ctx, h, 192, arm=False)
         w, s0, s1, sent = unkeyed_run(ctx, h, UNKEYED_S)
@@ -673,6 +758,7 @@ def t_b10_57(ctx: Ctx):
     ctx.check(f"duc_not_tx rises by no more than the DUC packets sent {tag}",
               d is not None and sent is not None and 0 <= d <= sent, f"duc_not_tx +{d}, sent {sent}")
     unkeyed_info(ctx, s0, s1, sent, tag)
+    dl1_info(ctx, dl0, s0, s1, tag)
 
 
 # ---- T-B5-25: High Priority beside a DUC stream ------------------------------------------------------------------
