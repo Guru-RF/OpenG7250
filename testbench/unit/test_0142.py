@@ -1176,5 +1176,50 @@ class Dl1Line(unittest.TestCase):
         self.assertIsNone(Z.dl1_lines(c))
 
 
+class ShedCountedAtTheShed(unittest.TestCase):
+    """openg7250, 30 Dec: fw-m4 counts a shed edge's block in rx_lost at the shed (push_lost on the shed path), no
+    longer at the next served edge. T-B10-57's rule (unkeyed_judged, marked_loss with the GET_STATS brackets): rx_lost
+    by exactly the packets skipped between the two answers, a skip at a bracket's edge on either side. Either count
+    falls between the packet before the gap and the one after it, so the rule holds for both; shed-heavy runs, every
+    answer moment inside its bracket, the count at the shed (new) and at the next served edge (old)."""
+
+    def run_one(self, rng, count_at: float):
+        from testbench import t_radio_bodies as RB
+        n_pk = 400
+        seq, ddc, t = 0, [], 0
+        while len(ddc) < n_pk:
+            if rng.random() < 0.35:  # shed-heavy: bursts of skipped packets
+                seq += rng.choice((1, 1, 2, 3, 7))
+            ddc.append((float(len(ddc)), seq))
+            seq += 1
+        # each skip's count moment between the packet before the gap (k-1) and the one after (k): count_at of the way
+        counts = [(k - 1 + count_at, ((ddc[k][1] - ddc[k - 1][1]) & 0xFFFFFFFF) - 1) for k in range(1, n_pk)]
+        counts = [(x, n) for x, n in counts if n]
+        w0, w1 = rng.randint(1, 6), rng.randint(1, 6)
+        b0, b1 = (0, w0), (n_pk - 20, n_pk - 20 + w1)
+        x0 = rng.uniform(b0[0] - 1, b0[1]) if b0[0] else rng.uniform(-0.99, b0[1] - 0.01)  # the answer inside its bracket
+        x1 = rng.uniform(b1[0] - 1, b1[1])
+        lost = lambda x: sum(n for c, n in counts if c < x)
+        s0, s1 = {"rx_lost": lost(x0), "rx_late": 0}, {"rx_lost": lost(x1), "rx_late": 0}
+        status = [(t_, 1) for t_, _ in ddc]  # every skip marked: the counter rule alone here
+        res = RB.marked_loss(ddc, status, s0, s1, None, None, [b0, b1])
+        return next(r for r in res if r[0].startswith("the skips counted"))
+
+    def test_both_forms(self):
+        import random
+        rng = random.Random(57)
+        for form, at in (("at the shed (new)", 0.05), ("at the next served edge (old)", 0.95)):
+            for _ in range(300):
+                name, ok, d = self.run_one(rng, at)
+                self.assertTrue(ok, f"{form}: {d}")
+
+    def test_an_extra_count_still_fails(self):
+        from testbench import t_radio_bodies as RB
+        ddc = [(0.0, 0), (1.0, 1), (2.0, 5), (3.0, 6), (4.0, 7), (5.0, 8)]
+        res = RB.marked_loss(ddc, [(t, 1) for t, _ in ddc], {"rx_lost": 0, "rx_late": 0},
+                             {"rx_lost": 4, "rx_late": 0}, None, None, [(0, 1), (4, 5)])
+        self.assertFalse(next(r for r in res if r[0].startswith("the skips counted"))[1], "3 skipped, 4 counted")
+
+
 if __name__ == "__main__":
     unittest.main()
