@@ -320,6 +320,34 @@ class TwoStates(unittest.TestCase):
         self.assertFalse(got[1][1])
         self.assertIn("at 9 us", got[1][2])
 
+    def raising(self, exc, checks_before_raise: int):
+        c = Rec()
+        c.checks, c.notes = [], []
+        c.endpoint = {"fixtures": ["console.log"]}
+        reads = []
+        seq = iter([[], [{"line": "boot: reset cause watchdog", "t_us": 7, "boot": 2}]])
+        with mock.patch("testbench.t_emu_measure.console_all", lambda ctx: reads.append(1) or next(seq)):
+            with self.assertRaises(type(exc)):
+                with R.ConsoleWindow(c, "T-X"):
+                    c.checks.extend([{}] * checks_before_raise)
+                    raise exc
+        return c.got, len(reads)
+
+    def test_window_read_when_the_row_raises(self):
+        """Gate 552 N1: a mid-row raise (a watchdog reset the likeliest) still reads and records the window."""
+        got, n = self.raising(RuntimeError("radio gone"), 0)
+        self.assertEqual(n, 2)
+        self.assertFalse(got[1][1])
+        self.assertIn("at 7 us", got[1][2])
+        got, n = self.raising(core.Blocked("mid-row"), 3)
+        self.assertFalse(got[1][1], "a Blocked after checks: recorded")
+
+    def test_window_not_read_on_an_early_skip(self):
+        got, n = self.raising(core.Skip("needs x"), 0)
+        self.assertEqual((got, n), ([], 1))
+        got, n = self.raising(core.Blocked("needs y"), 0)
+        self.assertEqual((got, n), ([], 1))
+
     def test_window_not_offered(self):
         self.assertEqual(self.window(None, None), [])
 

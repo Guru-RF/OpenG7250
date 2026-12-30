@@ -430,11 +430,27 @@ class ConsoleWindow:
         from .t_emu_measure import console_all
         pre = console_all(self.ctx)
         self.n0 = None if pre is None else len(pre)
+        self.c0 = len(getattr(self.ctx, "checks", None) or [])
         return self
 
     def __exit__(self, et, ev, tb):
-        if et is not None or self.n0 is None:
+        """Read and record the window on a normal end and on an exception too (gate 552 N1: a mid-row watchdog reset
+        is the likeliest raise), then let it propagate; not on a Skip or Blocked raised before anything started."""
+        if self.n0 is None:
             return False
+        if et is not None:
+            from .core import Blocked, Skip
+            if issubclass(et, (Skip, Blocked)) and len(getattr(self.ctx, "checks", None) or []) == self.c0:
+                return False
+            try:
+                self.record()
+            except Exception as e:  # the console unreadable after the raise: named, the row's own raise kept
+                self.ctx.notes.append(f"{self.label}: the console window not read after the row raised: {e}")
+            return False
+        self.record()
+        return False
+
+    def record(self) -> None:
         from .t_emu_measure import console_all
         win = (console_all(self.ctx) or [])[self.n0:]
         stopped, fails = console_window_states(win)
@@ -442,4 +458,3 @@ class ConsoleWindow:
                        "(fw-m4's CYCCNT builds)", True, "; ".join(stopped) or "none")
         self.ctx.check(f"{self.label}: no '{WINDOW_FAILS[0]}' or '{WINDOW_FAILS[1]}' line on the console in the row's "
                        "window", not fails, "; ".join(fails) or f"none in {len(win)} lines")
-        return False
