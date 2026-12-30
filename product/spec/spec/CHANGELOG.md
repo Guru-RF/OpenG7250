@@ -7,6 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.5 "Entry" and Table B8-3 code 19 (draft, held): the end of the firmware's network task, its
+  run returning, is an internal error under 0089 item 3, logged `net-task-ended` (`INTERNAL_ERROR`,
+  class 2): TX blocked until a reset, so that a radio is never left able to key with no limits
+  running (the gate's condition). No new code. The cause named informative (on fw-m4's design the
+  CH394 not opened again after a socket send that never ends; fw-m4, relayed by the openg7250
+  session, 2026-12-30).
 - T-A3-84 (a), gate review 577 N1: unkey reason 4 with limit id 9 and the `LIMIT_STATUS` bits are
   required whichever unkeys first, this rule's trip or the plausibility row's `SENSOR_IMPLAUSIBLE`
   for the sensors still listed on the failed reader, which may enter in the same tick.
