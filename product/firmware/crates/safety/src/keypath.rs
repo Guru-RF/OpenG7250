@@ -3595,6 +3595,7 @@ mod tests {
         assert_eq!(k.tx_state() >> 16, (crate::limits::id::SENSOR as u32) << 8 | UnkeyReason::Limit as u32);
         let sensor_trip = 1u32 << (16 + crate::limits::id::SENSOR as u32);
         assert_ne!(k.limit_status() & sensor_trip, 0, "LIMIT_STATUS bit 25 from the failing sample");
+        assert_ne!(k.limit_status() & (1 << (16 + crate::limits::id::SWR as u32)), 0, "and bit 18, the SWR row that could not be judged");
         // The next key is refused while the reading stays failed, at every sample (a new request
         // clears LIMIT_STATUS's trips, as at every request: Limits::new_request).
         for t in [1_010u64, 1_020, 1_030] {

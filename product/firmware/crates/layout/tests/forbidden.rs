@@ -4024,6 +4024,31 @@ fn the_load_line_follows_the_rolls_while_keyed_b() {
     assert_eq!(wakes.matches("ROLLS.fetch_add(").count(), 1, "raised by the roll alone");
 }
 
+/// Gate 594 N1 on C: Sample::missing is all-or-nothing (every input when the reading failed,
+/// else none), which is what LIMIT_SENSOR's trip fits. A single-input miss would need its fed
+/// row's id and bits (spec 37d264e1), so the mask has one setter, limits_input_cal, and only those
+/// two values; no board or radio code sets it otherwise.
+#[test]
+fn the_sample_missing_mask_is_all_or_nothing_c_n1() {
+    let r = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/telemetry.rs")).unwrap());
+    assert_eq!(r.matches("missing:ifraw.is_none(){g7250_safety::limits::missing::ALL}else{0},").count(), 1, "the one setter: every input or none");
+    let mut setters = 0;
+    for dir in ["crates/radio/src", "board/app/src", "board/common/src", "crates/safety/src"] {
+        for e in std::fs::read_dir(firmware_root().join(dir)).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "rs") {
+                let c = code_of(&std::fs::read_to_string(&p).unwrap());
+                // Production code only: a file's test module follows its #[cfg(test)].
+                let prod = c.split("#[cfg(test)]").next().unwrap();
+                // "missing:" less the paths "missing::" and the typed declarations "missing:u8" (the
+                // field and unjudged_rows' parameter).
+                setters += prod.matches("missing:").count() - prod.matches("missing::").count() - prod.matches("missing:u8").count();
+            }
+        }
+    }
+    assert_eq!(setters, 1, "Sample::missing set in one place");
+}
+
 /// The ADC1 waits (telemetry.rs `wait`: calibration, ready, every conversion) test their
 /// condition once more after the bound (g7250_radio::telemetry::bounded_wait, host-tested): a
 /// preemption past the bound is not a failed conversion, so EXTI15_10's load cannot mark ADC1

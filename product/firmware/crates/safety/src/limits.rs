@@ -507,41 +507,49 @@ impl Limits {
         self.rf_commanded_until = Some(self.rf_commanded_until.map_or(at_ms, |t| t.max(at_ms)));
     }
 
-    /// The inputs the rows in force need: SWR forward and reflected; the forward-power row and
-    /// "RF while not keyed" forward; the temperature, supply and current rows their own. Out of
-    /// line (the flash budget).
+    /// The rows in force that cannot be judged with `missing` ([`Sample::missing`]), as limit-id
+    /// bits (bit n for limit id n): SWR on forward or reflected, the forward-power row and "RF
+    /// while not keyed" on forward, the temperature, supply and current rows on their own input.
+    /// Out of line (the flash budget).
     #[inline(never)]
-    pub fn needed_inputs(&self) -> u8 {
+    pub fn unjudged_rows(&self, missing: u8) -> u16 {
         let th = &self.th;
-        let mut m = 0;
-        if th.swr.is_some() {
-            m |= missing::FWD | missing::REV;
+        let gone = |b: u8| missing & b != 0;
+        let mut r = 0u16;
+        if th.swr.is_some() && gone(missing::FWD | missing::REV) {
+            r |= 1 << id::SWR;
         }
-        if th.fwd.is_some() || th.rf_not_keyed.is_some() {
-            m |= missing::FWD;
+        if th.pa_temp.is_some() && gone(missing::PA_TEMP) {
+            r |= 1 << id::PA_TEMP;
         }
-        if th.pa_temp.is_some() {
-            m |= missing::PA_TEMP;
+        if th.fwd.is_some() && gone(missing::FWD) {
+            r |= 1 << id::FWD_POWER;
         }
-        if th.supply.is_some() {
-            m |= missing::SUPPLY;
+        if th.supply.is_some() && gone(missing::SUPPLY) {
+            r |= 1 << id::SUPPLY_VOLTAGE;
         }
-        if th.current_ma.is_some() {
-            m |= missing::CURRENT;
+        if th.current_ma.is_some() && gone(missing::CURRENT) {
+            r |= 1 << id::CURRENT;
         }
-        m
+        if th.rf_not_keyed.is_some() && gone(missing::FWD) {
+            r |= 1 << id::RF_NOT_KEYED;
+        }
+        r
     }
 
     /// A row in force whose input cannot be judged ([`Sample::missing`]) fails closed in this
     /// sample (gate on emu's f82g; spec T-A3-84): the key is ended (limit id SENSOR, unkey reason
-    /// 4), the trip counted once a stretch (LIMIT_STATUS bit 16 + 9), and the key refused while it
-    /// lasts (an inhibit, as A3.1a's, not latched; TX_STATE bit 5). No fault from here: a missing
+    /// 4), the trip counted once a stretch with every such row tripped beside SENSOR (LIMIT_STATUS
+    /// bit 16 + 9 and bit 16 + n for each row n, spec 604f2bc3; T-A3-84 (a); one trip in
+    /// TRIP_COUNT for the stretch), and the key refused while it lasts (an inhibit, as A3.1a's, not
+    /// latched; TX_STATE bit 5). No fault from here: a missing
     /// sensor that P-SEN-2 lists is Table A3-2's plausibility row's SENSOR_IMPLAUSIBLE (class 2,
     /// once tx bit 4 = 1, missing after its detection time), and one it does not list has no
     /// fault (T-A3-84 (e)).
     fn unjudged(&mut self, s: &Sample, o: &mut Outcome) {
         let bit = 1 << id::SENSOR;
-        if s.missing & self.needed_inputs() == 0 {
+        let rows = self.unjudged_rows(s.missing);
+        if rows == 0 {
             self.inhibit &= !bit;
             self.unjudged_tripped = false;
             return;
@@ -551,6 +559,7 @@ impl Limits {
         if !self.unjudged_tripped {
             self.unjudged_tripped = true;
             self.trip(id::SENSOR);
+            self.tripped |= rows;
         }
     }
 
@@ -953,16 +962,17 @@ mod tests {
         let rnk = RfNotKeyed { threshold_mw: 500, t_blank_ms: 20, min_gap_ms: 30 };
         let temp = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
         let trip = 1u32 << (16 + id::SENSOR as u32);
-        let rows: [(&str, Thresholds, u8); 6] = [
-            ("SWR", Thresholds { swr: Some(SWR), ..Thresholds::PENDING }, missing::FWD | missing::REV),
-            ("forward power", Thresholds { fwd: Some(fwd), ..Thresholds::PENDING }, missing::FWD),
-            ("PA temperature", Thresholds { pa_temp: Some(temp), ..Thresholds::PENDING }, missing::PA_TEMP),
-            ("supply", Thresholds { supply: Some(SUPPLY_STARTING), ..Thresholds::PENDING }, missing::SUPPLY),
-            ("current", Thresholds { current_ma: Some(CURRENT_MAX_MA), ..Thresholds::PENDING }, missing::CURRENT),
-            ("RF while not keyed", Thresholds { rf_not_keyed: Some(rnk), ..Thresholds::PENDING }, missing::FWD),
+        let rows: [(&str, Thresholds, u8, u8); 6] = [
+            ("SWR", Thresholds { swr: Some(SWR), ..Thresholds::PENDING }, missing::FWD | missing::REV, id::SWR),
+            ("forward power", Thresholds { fwd: Some(fwd), ..Thresholds::PENDING }, missing::FWD, id::FWD_POWER),
+            ("PA temperature", Thresholds { pa_temp: Some(temp), ..Thresholds::PENDING }, missing::PA_TEMP, id::PA_TEMP),
+            ("supply", Thresholds { supply: Some(SUPPLY_STARTING), ..Thresholds::PENDING }, missing::SUPPLY, id::SUPPLY_VOLTAGE),
+            ("current", Thresholds { current_ma: Some(CURRENT_MAX_MA), ..Thresholds::PENDING }, missing::CURRENT, id::CURRENT),
+            ("RF while not keyed", Thresholds { rf_not_keyed: Some(rnk), ..Thresholds::PENDING }, missing::FWD, id::RF_NOT_KEYED),
         ];
-        for (name, th, needs) in rows {
-            assert_eq!(Limits::new(th).needed_inputs(), needs, "{name}");
+        for (name, th, needs, row) in rows {
+            assert_eq!(Limits::new(th).unjudged_rows(needs), 1 << row, "{name}");
+            assert_eq!(Limits::new(th).unjudged_rows(missing::ALL & !needs), 0, "{name}: other inputs");
             for bit in [missing::FWD, missing::REV, missing::PA_TEMP, missing::SUPPLY, missing::CURRENT] {
                 for calibrated in [true, false] {
                     let mut l = Limits::new(th);
@@ -971,6 +981,7 @@ mod tests {
                     if bit & needs != 0 {
                         assert_eq!(o.unkey, Some(id::SENSOR), "{name}: its input {bit:#x} missing unkeys");
                         assert_ne!(l.limit_status() & trip, 0, "{name}: the SENSOR trip");
+                        assert_ne!(l.limit_status() & (1 << (16 + row as u32)), 0, "{name}: and its own row's (bit {})", 16 + row as u32);
                         assert_ne!(l.inhibit() & (1 << id::SENSOR), 0, "{name}: and refuses the next key");
                         assert_eq!(o.fault, None, "{name}: no fault from the guard (T-A3-84 (e))");
                     } else {
@@ -983,6 +994,18 @@ mod tests {
         let mut l = Limits::new(Thresholds::PENDING);
         let o = l.step(&Sample { now_ms: 1_000, keyed: true, tx_calibrated: true, missing: missing::ALL, ..Default::default() });
         assert_eq!((o.unkey, o.fault, l.inhibit()), (None, None, 0), "every row pending: nothing to judge");
+        // Gate 594 F1, T-A3-84 (a): ADC1 failed with every row in force: SENSOR and every row,
+        // bits 18, 19, 20, 21, 22, 25 and 26, one trip in TRIP_COUNT for the stretch.
+        let all = Thresholds { swr: Some(SWR), fwd: Some(fwd), pa_temp: Some(temp), supply: Some(SUPPLY_STARTING), current_ma: Some(CURRENT_MAX_MA), rf_not_keyed: Some(rnk), ..Thresholds::PENDING };
+        let mut l = Limits::new(all);
+        let trips = l.trips();
+        let o = l.step(&Sample { now_ms: 1_000, keyed: true, rf_commanded: true, missing: missing::ALL, ..Default::default() });
+        assert_eq!(o.unkey, Some(id::SENSOR));
+        for b in [18u32, 19, 20, 21, 22, 25, 26] {
+            assert_ne!(l.limit_status() & (1 << b), 0, "LIMIT_STATUS bit {b}");
+        }
+        assert_eq!(l.limit_status() >> 16 & !((1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 9) | (1 << 10)), 0, "no other trip bit");
+        assert_eq!(l.trips() - trips, 1, "one trip for the stretch");
     }
 
     /// Gate's C (4) and T-A3-84 (e): the trip is counted once a stretch however long the inputs
