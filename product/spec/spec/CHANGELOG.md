@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Table A3-2 "Sensor plausibility", A3.9a item 1b, T-A3-66 (draft, held): a failure of the sensor
+  reader itself that the firmware detects (an ADC conversion that does not end) makes every listed
+  sensor that reader serves missing at once, from that detection, not after P-SEN-2's detection
+  time; `SENSOR_IMPLAUSIBLE` (9, class 2) within 10 ms of it, once `tx` bit 4 = 1; with `tx` bit 4
+  = 0 nothing is judged (0090) (fw-m4's ADC fix, relayed by the openg7250 session, 2026-12-30).
 - A3.10 (DL1), gate review 551 F1, F2, N1: the MUST is on the time base DL1 counts the vector
   on stopping, not on a zero span; how a stop is found is informative (on fw-m4's design a zero
   span on the cycle counter, every entry spanning at least about 98 instructions while it runs).
