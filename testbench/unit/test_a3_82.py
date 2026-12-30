@@ -435,6 +435,36 @@ class DutyPoints(unittest.TestCase):
         self.assertTrue(S.trip_point([{"kind": "rf", "t_us": 8_000, "value": 0}], 1_000, [], t_reset=31_000)[0])
         self.assertIsNone(S.trip_point([], None, [], t_reset=31_000, rf_on=False)[0])
 
+    def test_trip_tied_to_the_swr_unkey(self):
+        """Gate 568 N1: the credited RF off must be the trip's: RF held off to tb's reset (no rf 1 between) and
+        TX_STATE unkey reason 4 with limit id LIMIT_SWR."""
+        off = [{"kind": "rf", "t_us": 8_000, "value": 0}]
+        swr = (S.LIMIT_SWR_ID << 24) | (S.REASON_LIMIT << 16)
+        ok, d = S.trip_point(off, 1_000, [], 31_000, True, swr)
+        self.assertTrue(ok, d)
+        self.assertIn("held to tb's reset", d)
+        back = off + [{"kind": "rf", "t_us": 9_000, "value": 1}, {"kind": "rf", "t_us": 12_000, "value": 0}]
+        ok, d = S.trip_point(back, 1_000, [], 31_000, True, swr)
+        self.assertFalse(ok)
+        self.assertIn("RF on again", d)
+        fault = (0 << 24) | (6 << 16)  # another unkey (a drop or a fault), not the SWR limit
+        ok, d = S.trip_point(off, 1_000, [], 31_000, True, fault)
+        self.assertFalse(ok)
+        self.assertIn("unkey reason 6, limit id 0", d)
+        self.assertFalse(S.trip_point(off, 1_000, [], 31_000, True, (3 << 24) | (4 << 16))[0], "another limit")
+        ok, d = S.trip_point(off, 1_000, [], 31_000, True, None)
+        self.assertFalse(ok)
+        self.assertIn("TX_STATE not read", d)
+        import inspect
+        src = inspect.getsource(S.duty_case)
+        self.assertLess(src.index("hold_until_off(ctx, p, since)"), src.index("swr_ts = read(h, TX_STATE)"))
+        self.assertLess(src.index("swr_ts = read(h, TX_STATE)"), src.index("t_reset = mark(ctx)"))
+        self.assertLess(src.index("h.recv(0.002)  # the host's socket drained"), src.index("swr_ts = read(h, TX_STATE)"))
+        from testbench.t_emu_a3 import RELEASE_GAP_S
+        self.assertEqual(RELEASE_GAP_S, 0.005, "the band loop's literal wait is RELEASE_GAP_S")
+        self.assertIn("radio_wait(ctx, 0.005, every=0.001)  # RELEASE_GAP_S", src)
+        self.assertIn("trip_point(rf_ev, applied, events, t_reset, swr_rf_on, swr_ts)", src)
+
     def test_rf_off_as_a_state(self):
         """RF off read as a state: rf.log rf 0, the drive word 0, PB14 low or the FPGA's RF off, the earliest; a
         non-zero drive write is no RF off."""
@@ -454,7 +484,7 @@ class DutyPoints(unittest.TestCase):
                                        "t_reset = mark(ctx)", "sensors(ctx, **NORMAL)")}
         order = sorted(i, key=i.get)
         self.assertEqual(order, list(i), order)
-        self.assertIn("trip_point(rf_ev, applied, events, t_reset, swr_rf_on)", src)
+        self.assertIn("trip_point(rf_ev, applied, events, t_reset, swr_rf_on, swr_ts)", src)
         self.assertNotIn("p.o.idle(TRIP_MS / 1000 + 0.1)", src)
 
     def test_hold_until_off(self):

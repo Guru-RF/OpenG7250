@@ -448,6 +448,7 @@ SWR_S2, SWR_RATIO = 3.0, 4.0
 TRIP_MS = 10  # Table A3-2's maximum time from threshold to action for SWR
 TRIP_MARGIN_MS = 20  # the words held this beyond TRIP_MS when no RF off is seen (the bench's rf.log polling in radio
 # time, a read about every 2 ms, and the image's next conversion of the channel), then reset by tb
+REASON_LIMIT, LIMIT_SWR_ID = 4, 2  # TX_STATE [23:16] unkey reason 4 (a limit), [31:24] limit id LIMIT_SWR (Table B8-3)
 RF_ON_WAIT_S = 0.5  # radio time to wait for RF on (rf.log rf 1: keyed with a non-zero drive word) before the words
 KT_TOL_US = 10_000  # B10.5: unkeyed no later than KEYED_TIMEOUT + 10 ms after the last packet's arrival
 WATCHDOG_CAUSE = b"\x03"  # IDENTIFY tag 17: 3 a watchdog reset (t_log)
@@ -520,10 +521,13 @@ def rf_off_state(rf_ev: list[dict], events: list[dict], after: int) -> tuple[int
 
 
 def trip_point(rf_ev: list[dict], applied: int | None, events: list[dict] | None = None,
-               t_reset: int | None = None, rf_on: bool | None = True) -> tuple[bool | None, str]:
+               t_reset: int | None = None, rf_on: bool | None = True, ts=False) -> tuple[bool | None, str]:
     """Table A3-2's SWR UNKEY within TRIP_MS of the word applied (its adc_raw entry), RF off read as a state
     (rf_off_state). Gate on f82g: an RF off at or after tb's own reset of the words (t_reset) is never credited, and no
-    RF off before it is a fail named so; the words applied with RF not on (rf_on False) no verdict (None)."""
+    RF off before it is a fail named so; the words applied with RF not on (rf_on False) no verdict (None). Gate 568
+    N1, the RF off tied to the trip: with t_reset, RF stays off from the credited point to t_reset (no rf.log rf 1
+    between); with ts (TX_STATE read before t_reset; None: not read, a fail), unkey reason 4 with limit id LIMIT_SWR
+    (ts False: not asked, the unit's older form)."""
     if rf_on is False:
         return None, "RF not on (rf.log rf 1) before the words: the trip not tried"
     if applied is None:
@@ -533,8 +537,27 @@ def trip_point(rf_ev: list[dict], applied: int | None, events: list[dict] | None
         return False, (f"no RF off before tb's reset of the words at {t_reset} us ({(t_reset - applied) / 1000} ms "
                        f"after the word applied at {applied} us); the first after it {how} at {off} us, not credited")
     d = None if off is None else off - applied
-    return (d is not None and d <= TRIP_MS * 1000,
-            f"RF off ({how}) {None if d is None else d / 1000} ms after the word applied at {applied} us")
+    ok = d is not None and d <= TRIP_MS * 1000
+    detail = f"RF off ({how}) {None if d is None else d / 1000} ms after the word applied at {applied} us"
+    if t_reset is not None and off is not None:
+        back = sorted(e["t_us"] for e in rf_ev if e.get("kind") == "rf" and e.get("value") == 1
+                      and off < e.get("t_us", -1) < t_reset)
+        if back:
+            ok = False
+            detail += f"; RF on again (rf.log rf 1) at {back[0]} us before tb's reset at {t_reset} us: not the trip"
+        else:
+            detail += f"; RF off held to tb's reset at {t_reset} us"
+    if ts is not False:
+        if ts is None:
+            ok = False
+            detail += "; TX_STATE not read before the reset: the unkey's reason not shown"
+        else:
+            r, lid = ts >> 16 & 0xFF, ts >> 24 & 0xFF
+            if (r, lid) != (REASON_LIMIT, LIMIT_SWR_ID):
+                ok = False
+            detail += (f"; TX_STATE {ts:#010x}: unkey reason {r}, limit id {lid} (want {REASON_LIMIT} and "
+                       f"LIMIT_SWR {LIMIT_SWR_ID})")
+    return ok, detail
 
 
 def hold_until_off(ctx, p, since: int, bound_ms: float = TRIP_MS + TRIP_MARGIN_MS) -> tuple[bool, int]:
@@ -667,7 +690,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     from .core import radio_wait
     from .emu_sensors import adc_at, raw_word
     from .t_b10_more import last_hp_arrival
-    from .t_emu_a3 import BANDS_HZ, RELEASE_GAP_S, lag_step_check, retune_hold_s
+    from .t_emu_a3 import BANDS_HZ, lag_step_check, retune_hold_s
     from .t_m3_caps import injected, iq_feed
     from .t_m3_faults import NORMAL, sensors
     from .t_m3_rfpath import F14, Path, mark, t_rf_off_us
@@ -697,7 +720,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 for _ in range(DUTY_RETUNES):  # T-A3-76's sequence under the load
                     f = rng.choice([b for b in BANDS_HZ if b != f])
                     p.o.set(ptt=False, duc0_hz=f)
-                    radio_wait(ctx, RELEASE_GAP_S, every=0.001)
+                    radio_wait(ctx, 0.005, every=0.001)  # RELEASE_GAP_S, literal: the drain audit reads it as short
                     p.o.set(ptt=True)
                     p.o.idle(hold)
                 t_lag_end = mark(ctx)
@@ -705,10 +728,14 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 # SWR_S2), held until RF off or the bound, tb's reset after; RF off judged before that reset
                 swr_rf_on = wait_rf_on(ctx, p)
                 since = mark(ctx)
+                swr_ts = None
                 if swr_rf_on:
                     injected(ctx, SWR_FWD[0], SWR_FWD[1], True)
                     injected(ctx, SWR_TRIP[0], SWR_TRIP[1], True)
                     hold_until_off(ctx, p, since)
+                    from .t_atu import read
+                    h.recv(0.002)  # the host's socket drained right before the read (the drain audit, openg7250)
+                    swr_ts = read(h, TX_STATE)  # gate 568 N1: the unkey's reason, the words still held
                 t_reset = mark(ctx)  # tb's own reset of the words: no RF off at or after it credited
                 sensors(ctx, **NORMAL)
                 p.o.set(ptt=False)
@@ -766,10 +793,10 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     lag_step_check(ctx, win, offs, t_rf_off_us(ctx), 0, f"{RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE}; "
                    f"{label}{'' if loaded else '; a precondition not met'}", judged=loaded, lower=not fo)
     # Table A3-2's SWR trip (gate on f82g: RF on first, RF off as a state, before tb's reset of the words)
-    ok, d = trip_point(rf_ev, applied, events, t_reset, swr_rf_on)
+    ok, d = trip_point(rf_ev, applied, events, t_reset, swr_rf_on, swr_ts)
     swr_name = (f"{label}: SWR above S2 (sensor.set while keyed, forward {SWR_FWD[1] / 1000:g} W and reverse "
                 f"{SWR_TRIP[1] / 1000:g} W, SWR {SWR_RATIO:g} against S2 {SWR_S2:g}): RF off within {TRIP_MS} ms of the "
-                f"word applied, before tb's reset of the words (Table A3-2)")
+                f"word applied, before tb's reset of the words, held off to it, TX_STATE reason 4 with LIMIT_SWR (Table A3-2)")
     if ok is None:
         ctx.part(f"{swr_name}: {d}")
         ctx.no_pass = True
