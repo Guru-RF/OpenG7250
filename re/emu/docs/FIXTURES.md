@@ -783,6 +783,38 @@ Table A3-2's bound with the fault named, the next key refused, recovery only aft
   the image's stop, once and sticky, keyed off while RF is off, clear, dropped at reset.wdt, refusals; keyed while RF
   is on is not covered there (net_test has no RF).
 
+## `hw.pcgap`
+
+(2026-12-30, gate and tb through the coordinator: tb's T-A3-82 (f) tick-gap point, judged on the emulator, where a
+counted row cannot use the runner's diagnostic code hooks.)
+
+- What it does: one code hook at the given address. From the start to the end each execution of that address is a
+  hit at its emulated time (whole us); the record keeps the hit count, the first and last hit, the longest gap
+  between two consecutive hits and its start, and how many gaps were over 2, 5 and 19 ms. With `keyed`, only a gap
+  whose two hits both came while RF was on (key.log's key 1, the bias on, the drive nonzero) counts.
+- Arguments: `{address, from_us | in_us, for_us | until_us, keyed?}`: `address` the code address as a hex string or an
+  integer, from the image's own ELF (its symbol's value; the Thumb bit is dropped), in the main flash or the AXI SRAM;
+  `from_us` emulated us since boot or `in_us` from now (default now); `for_us` from the start or `until_us` (default
+  none: until a clear); `keyed` (default false).
+- `{clear: true}` (fixture_options "clear"): ends it and removes the hook. `{read: true}`: the record.
+- Answer: arm: `{state: "armed", address, from_us, until_us, keyed}`; clear: `{cleared, state_before}` (none, armed,
+  running); read: `{state: none | armed | running | ended | cleared, address, from_us, until_us, keyed, count,
+  first_us, last_us, longest_gap_us, longest_from_us, longest_keyed, gaps_over_us: {2000, 5000, 19000}}`.
+- Refusals: "unknown argument: ..."; "address must be a code address in the main flash or AXI SRAM ..."; "keyed must
+  be true or false"; "give at most one of from_us or in_us, and of for_us or until_us"; "... must be a non-negative
+  integer"; "the end must come after the start"; "a gap measure runs: {clear: true} first"; "that address is the boot
+  hook's"; "read must be true and alone".
+- Limits: one address at a time. The hook stays over an MCU reset: a gap across a reset counts like any other. A
+  power-on removes it. A code hook ends the emulator's translation block at its address at every hit and runs a host
+  callback there: no emulated time, but host time per hit and a time resync at the hook. On the model whose timer
+  reads are at the core's own time (endpoint `emulator.core_time_reads: true`) that resync no longer changes what a
+  nearby timer read returns. List an address that runs at most every few hundred us (a tick's entry), not a hot loop:
+  a hot address slows the row by orders of magnitude. Not with the runner's diagnostic code hooks at the same
+  address (one removes the other).
+  Runner self-check T-EMU-95 (tests/baseline/cpu_stall_check.py, m1_smoke [2zz2]): net_test's EXTI15_10 handler at the
+  DRDY rate (about 4800 hits in 100 ms, the longest gap near 21 us), one 5 ms cpu.stall hold (one gap of 5 to 7 ms),
+  keyed with RF off (no gap counted), clear, refusals; keyed while RF is on is not covered there.
+
 ## `sensor.raw`
 
 - Arguments: `signal` supply, forward, reverse, pa_current or pa_temp; `value` (integer >= 0, the raw conversion

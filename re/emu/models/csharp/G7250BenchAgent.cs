@@ -558,6 +558,7 @@ namespace Antmicro.Renode.Peripherals.SPI
             bootHookPc = 0;
             if(stState != "none") StallLog("power-on: state {0} dropped", stState);
             DutyPowerOn();
+            PcGapPowerOn();
             foreach(var t in new[] { sampler, schedTimer, bootPhaseEnd, faultTimer, lockupTimer, cutTimer, stTimer, stRelTimer, stPostTimer, ipTimer })
                 if(t != null) t.Enabled = false;
             try { IpRemoveHooks(); } catch(Exception) { }
@@ -1960,6 +1961,114 @@ namespace Antmicro.Renode.Peripherals.SPI
                     + ", \"irq40_pending\": " + ((ispr1 >> 8) & 1) + ", \"svc_us\": " + svc + ", \"svc_edge_us\": " + svcEdge + "}\n");
             }
             catch(Exception) { }
+        }
+
+        // hw.pcgap (2026-12-30, gate and tb through the coordinator: tb's T-A3-82 (f) tick-gap point, judged on the
+        // emulator): one code hook at an address from the image's ELF; between from and to (emulated us) each hit's time,
+        // the gaps between consecutive hits, the longest and its start, and counts over 2, 5 and 19 ms. With keyed, only
+        // a gap whose two ends both came while RF is on counts (RfOn: key 1, bias on, drive nonzero). The hook stays over
+        // an MCU reset (the gap across a reset counts like any other); a power-on, {clear} or the end removes it. A hook
+        // ends the translation block at its address at each hit and costs host time there; no emulated time.
+        //   "pcgap arm <hex addr> <from_us> <to_us|0 none> <keyed 0|1>", "pcgap clear", "pcgap read"
+        private ulong pgAddr, pgFrom, pgTo, pgFirst, pgLast, pgCount, pgLongest, pgLongestFrom, pgOver2, pgOver5, pgOver19;
+        private bool pgArmed, pgKeyed, pgLastKeyed, pgLongestKeyed, pgHooked, pgEnded;
+        private string PcGapCommand(string[] w)
+        {
+            if(w.Length == 2 && w[1] == "read") { lock(sync) return "ok " + PcGapRecord(); }
+            if(w.Length == 2 && w[1] == "clear")
+            {
+                string was;
+                lock(sync) { was = pgArmed ? (pgCount > 0 ? "running" : "armed") : "none"; pgArmed = false; }
+                PcGapUnhook();
+                return "ok " + was;
+            }
+            if(w.Length == 6 && w[1] == "arm")
+            {
+                ulong a, fr, to;
+                if(!ulong.TryParse(w[2].Replace("0x", "").Replace("0X", ""), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out a)) return "err address";
+                if(!ulong.TryParse(w[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out fr)) return "err from_us";
+                if(!ulong.TryParse(w[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out to)) return "err until_us";
+                lock(sync)
+                {
+                    if(pgArmed) return "err a gap measure runs: {clear: true} first";
+                    a &= ~1UL;
+                    if(a == bootHookPc) return "err that address is the boot hook's";
+                }
+                var cpu = Core();
+                var add = cpu == null ? null : cpu.GetType().GetMethod("AddHook");
+                if(add == null) return "err no code hooks on this core";
+                var mi = GetType().GetMethod("PcGapHit", BindingFlags.Instance | BindingFlags.NonPublic);
+                PcGapUnhook();
+                lock(sync)
+                {
+                    pgAddr = a & ~1UL; pgFrom = fr; pgTo = to; pgKeyed = w[5] == "1"; pgArmed = true; pgEnded = false;
+                    pgFirst = pgLast = pgCount = pgLongest = pgLongestFrom = pgOver2 = pgOver5 = pgOver19 = 0;
+                    pgLastKeyed = pgLongestKeyed = false;
+                }
+                add.Invoke(cpu, new object[] { pgAddr, Delegate.CreateDelegate(add.GetParameters()[1].ParameterType, this, mi) });
+                lock(sync) pgHooked = true;
+                return "ok " + NowUs();
+            }
+            return "err usage: pcgap arm <hex addr> <from_us> <until_us|0> <keyed 0|1> | clear | read";
+        }
+        private void PcGapUnhook()
+        {
+            ulong a; bool h;
+            lock(sync) { a = pgAddr; h = pgHooked; pgHooked = false; }
+            if(!h) return;
+            foreach(var cpu in machine.SystemBus.GetCPUs())
+            {
+                var remove = cpu.GetType().GetMethod("RemoveHooksAt");
+                if(remove != null) try { remove.Invoke(cpu, new object[] { a }); } catch(Exception) { }
+            }
+        }
+        private void PcGapHit(Antmicro.Renode.Peripherals.CPU.ICpuSupportingGdb c, ulong pc)
+        {
+            try
+            {
+                ulong t = NowUs();
+                bool k = RfOn(), end = false;
+                lock(sync)
+                {
+                    if(!pgArmed || t < pgFrom) return;
+                    if(pgTo != 0 && t > pgTo) { pgArmed = false; pgEnded = true; end = true; }
+                    else
+                    {
+                        if(pgCount > 0)
+                        {
+                            ulong g = t - pgLast;
+                            if(!pgKeyed || (k && pgLastKeyed))
+                            {
+                                if(g > pgLongest) { pgLongest = g; pgLongestFrom = pgLast; pgLongestKeyed = k && pgLastKeyed; }
+                                if(g > 2000) pgOver2++;
+                                if(g > 5000) pgOver5++;
+                                if(g > 19000) pgOver19++;
+                            }
+                        }
+                        else pgFirst = t;
+                        pgCount++; pgLast = t; pgLastKeyed = k;
+                    }
+                }
+                if(end) PcGapUnhook();
+            }
+            catch(Exception) { }
+        }
+        // under the lock
+        private string PcGapRecord()
+        {
+            string st = pgArmed ? (pgCount > 0 ? "running" : "armed") : (pgEnded ? "ended" : (pgCount > 0 ? "cleared" : "none"));
+            Func<ulong, string> u = x => x.ToString(CultureInfo.InvariantCulture);
+            return "{\"state\": \"" + st + "\", \"address\": \"0x" + pgAddr.ToString("X8") + "\", \"from_us\": " + u(pgFrom)
+                + ", \"until_us\": " + (pgTo == 0 ? "null" : u(pgTo)) + ", \"keyed\": " + (pgKeyed ? "true" : "false")
+                + ", \"count\": " + u(pgCount) + ", \"first_us\": " + (pgCount > 0 ? u(pgFirst) : "null")
+                + ", \"last_us\": " + (pgCount > 0 ? u(pgLast) : "null") + ", \"longest_gap_us\": " + (pgCount > 1 ? u(pgLongest) : "null")
+                + ", \"longest_from_us\": " + (pgLongest > 0 ? u(pgLongestFrom) : "null") + ", \"longest_keyed\": " + (pgLongestKeyed ? "true" : "false")
+                + ", \"gaps_over_us\": {\"2000\": " + u(pgOver2) + ", \"5000\": " + u(pgOver5) + ", \"19000\": " + u(pgOver19) + "}}";
+        }
+        private void PcGapPowerOn()
+        {
+            lock(sync) { pgArmed = false; pgEnded = false; pgCount = 0; }
+            PcGapUnhook();
         }
 
         private LimitTimer exPcTimer;
@@ -4969,6 +5078,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "stall": return StallCommand(w);
                     case "cyctb": return TimebaseCommand(w);
                     case "adcstall": return AdcStallCommand(w);
+                    case "pcgap": return PcGapCommand(w);
                     case "ramcut": return RamCutCommand(w);
                     case "padacfail": return PaDacFailCommand(w);
                     case "roffail": return RfOffFailCommand(w);

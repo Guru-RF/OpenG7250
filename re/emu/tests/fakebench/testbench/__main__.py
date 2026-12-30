@@ -38,6 +38,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import time
 
@@ -4480,6 +4481,84 @@ def run_test(tid, ep):
         evs = [json.loads(l) for l in open(f)] if f and os.path.isfile(f) else []
         n = sum(1 for e in evs if e.get("kind") == "adc_stall")
         out.append(check("hw.trace: an adc_stall event for each hold (4)", n == 4, "adc_stall events %d" % n))
+        return out
+    if tid == "T-EMU-95":
+        # hw.pcgap (2026-12-30, gate and tb through the coordinator): one code hook at net_test's EXTI15_10 handler (its
+        # address from the image's ELF, as a row takes it); after Fd the handler is entered at each DRDY edge (48 kHz):
+        # 100 ms give about 4800 hits and a longest gap near 21 us; then cpu.stall holds the handler 5 ms once: the
+        # longest gap 5 to 7 ms, one gap over 2 ms, none over 19 ms; keyed counts no gap with RF off; refusals
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 55))   # its own offset (+54 is T-EMU-94's)
+        sk.settimeout(1.0)
+        pc0 = ctl.op("power.cycle")
+        d0, _ = echo(ep, 0, c, b"pcgap-before", wait=60.0)
+        elf = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
+                           ".private", "bench", "net_test.elf")
+        addr_h = None
+        try:
+            for l in subprocess.run(["arm-none-eabi-nm", elf], capture_output=True, text=True).stdout.splitlines():
+                p = l.split()
+                if len(p) == 3 and p[2] == "EXTI15_10_IRQHandler":
+                    addr_h = "0x" + p[0]
+        except Exception:
+            addr_h = None
+        fd = None
+        t0 = time.time()
+        sk.sendto(b"Fd" + bytes([3, 1]), addr(c))
+        while fd is None and time.time() - t0 < 60.0:
+            try:
+                d = sk.recv(2048)
+                if d[:2] == b"Fd":
+                    fd = d
+            except socket.timeout:
+                pass
+
+        def rec():
+            return ctl.op("hw.pcgap", read=True).get("value") or {}
+
+        def until(states, wait=120.0):
+            t1 = time.time()
+            while time.time() - t1 < wait:
+                v = rec()
+                if v.get("state") in states:
+                    return v
+                time.sleep(0.2)
+            return rec()
+
+        out = [check("power.cycle first; the handler's address from the ELF; Fd answered (EXTI15_10 entered at each DRDY edge)",
+                     pc0.get("ok") and d0 == b"pcgap-before" and addr_h is not None and fd is not None, "%r %s %r" % (d0, addr_h, (fd or b"")[:6]))]
+        a1 = ctl.op("hw.pcgap", address=addr_h, in_us=1000, for_us=100000)
+        v1 = until(("ended",), 120.0)
+        out += [check("hw.pcgap {address, in_us 1000, for_us 100000}: armed", a1.get("ok") and (a1.get("value") or {}).get("state") == "armed", str(a1)[:300]),
+                check("ended after 100 ms: 4700 to 4900 hits, the longest gap 15 to 40 us, no gap over 2 ms", v1.get("state") == "ended"
+                      and 4700 <= (v1.get("count") or 0) <= 4900 and 15 <= (v1.get("longest_gap_us") or 0) <= 40
+                      and (v1.get("gaps_over_us") or {}).get("2000") == 0, json.dumps(v1)[:500])]
+        a2 = ctl.op("hw.pcgap", address=addr_h, for_us=300000)
+        st = ctl.op("cpu.stall", mode="handler", exception=56, in_us=50000, for_us=5000)
+        v2 = until(("ended",), 120.0)
+        lg = v2.get("longest_gap_us") or 0
+        out += [check("cpu.stall holds the handler 5 ms once: the longest gap 5000 to 7000 us, one gap over 2 ms, none over 19 ms",
+                      a2.get("ok") and st.get("ok") and v2.get("state") == "ended" and 5000 <= lg <= 7000
+                      and (v2.get("gaps_over_us") or {}).get("2000") == 1 and (v2.get("gaps_over_us") or {}).get("19000") == 0,
+                      "%s %s" % (str(st)[:160], json.dumps(v2)[:500]))]
+        ctl.op("cpu.stall", release=True)
+        a3 = ctl.op("hw.pcgap", address=addr_h, for_us=50000, keyed=True)
+        v3 = until(("ended",), 120.0)
+        out.append(check("keyed with RF off: hits counted, no gap counted (longest_gap_us 0, longest_keyed false)", a3.get("ok")
+                         and v3.get("state") == "ended" and (v3.get("count") or 0) > 1000 and (v3.get("longest_gap_us") or 0) == 0
+                         and v3.get("longest_keyed") is False, json.dumps(v3)[:400]))
+        a4 = ctl.op("hw.pcgap", address=addr_h)
+        cl = ctl.op("hw.pcgap", clear=True)
+        v4 = rec()
+        out.append(check("{clear: true} while running: cleared, state cleared", a4.get("ok") and cl.get("ok")
+                         and (cl.get("value") or {}).get("cleared") and v4.get("state") == "cleared", "%s %s" % (str(cl)[:200], json.dumps(v4)[:200])))
+        bad = [ctl.op("hw.pcgap", address="0x10"), ctl.op("hw.pcgap", address=addr_h, keyed=1),
+               ctl.op("hw.pcgap", address=addr_h, from_us=5, in_us=5), ctl.op("hw.pcgap", address=addr_h, for_us=5, until_us=9),
+               ctl.op("hw.pcgap", address=addr_h, from_us=100, until_us=50), ctl.op("hw.pcgap", address=addr_h, within_us=5),
+               ctl.op("hw.pcgap", read=True, address=addr_h)]
+        out.append(check("refused: a non-code address, keyed not boolean, two starts, two ends, an end before the start, an unknown "
+                         "argument, read not alone", all(b.get("ok") is False for b in bad), str(bad)[:700]))
         return out
     if tid == "T-EMU-89":
         # a real watchdog expiry under the hardware trace (2026-12-22, G7250_WDT_SNAPSHOT's extra expiry state):

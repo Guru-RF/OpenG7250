@@ -950,6 +950,21 @@
     "reset.wdt"
    ],
    "timeout_s": 600
+  },
+  {
+   "id": "T-EMU-95",
+   "title": "hw.pcgap: one code hook at net_test's EXTI15_10 handler (address from the ELF): about 4800 hits in 100 ms with a longest gap near 21 us; a 5 ms cpu.stall hold gives one gap of 5 to 7 ms; keyed counts none with RF off; clear; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "hw.pcgap",
+    "cpu.stall",
+    "power.cycle"
+   ],
+   "timeout_s": 900
   }
  ]
 }

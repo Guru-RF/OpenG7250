@@ -173,7 +173,7 @@ SYNCED_TIME = os.environ.get("G7250_TIM_SYNCED_CNT") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
 CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut", "pa_dac.fail", "rx.late", "rf_off.fail", "cpu.stall",
-             "cpu.timebase", "adc.stall")
+             "cpu.timebase", "adc.stall", "hw.pcgap")
 FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx", "sensor.set")}
 # sensor.set takes raw (tb ee60839: the bench sends {name, raw} where fixture_options lists "raw", converting with the
 # endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
@@ -1294,6 +1294,9 @@ class FixtureServer:
                # 2026-12-30 (gate through the coordinator, fw-m4's ADC wait finding): an ADC1 conversion that never ends,
                # on demand, once or sticky, optionally only while RF is on
                "adc.stall",
+               # 2026-12-30 (gate and tb through the coordinator, tb's T-A3-82 (f) tick-gap point): the longest gap between
+               # two hits of one code address (from the image's ELF), keyed or not
+               "hw.pcgap",
                # tb's ADC1 fixture (2026-11-30, name and shape agreed with tb, format version to come): a conversion
                # result per signal, as given (SENSOR_RAW_INPUTS)
                "sensor.raw",
@@ -2582,13 +2585,15 @@ class FixtureServer:
                 return {"ok": True, "value": {"cleared": r[3:].strip() == "1"}}
             r = agent.ask({"ram.cut": "ramcut clear", "pa_dac.fail": "padacfail clear", "rx.late": "rxlate clear",
                            "rf_off.fail": "roffail clear", "cpu.stall": "stall clear",
-                           "cpu.timebase": "cyctb clear", "adc.stall": "adcstall clear"}.get(op, "fault clear"))
+                           "cpu.timebase": "cyctb clear", "adc.stall": "adcstall clear",
+                           "hw.pcgap": "pcgap clear"}.get(op, "fault clear"))
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             was = r[3:].strip() or None
             # rf_off.fail: a fired arm (the word reading 1) is cleared too
             return {"ok": True, "value": {"cleared": was == "armed" or (op == "rf_off.fail" and was == "fired")
-                                          or (op in ("cpu.timebase", "adc.stall") and was in ("stopped", "held")),
+                                          or (op in ("cpu.timebase", "adc.stall") and was in ("stopped", "held"))
+                                          or (op == "hw.pcgap" and was == "running"),
                                           "state_before": was}}
         if op == "flash.fault":
             fop = args.get("op")
@@ -2850,6 +2855,57 @@ class FixtureServer:
             if fm == 1:
                 v["faultmask"] = 1
             return {"ok": True, "value": v}
+        if op == "hw.pcgap":
+            # 2026-12-30 (gate and tb through the coordinator): {address, from_us | in_us, for_us | until_us, keyed?} arms
+            # one code hook at address; {read: true} the record; {clear: true} (CLEAR_OPS) ends it
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if args.get("read"):
+                if len(args) != 1 or args["read"] is not True:
+                    return {"ok": False, "error": "read must be true and alone"}
+                r = agent.ask("pcgap read")
+                if not r or not r.startswith("ok "):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                return {"ok": True, "value": json.loads(r[3:])}
+            extra = sorted(set(args) - {"address", "from_us", "in_us", "for_us", "until_us", "keyed"})
+            if extra:
+                return {"ok": False, "error": "unknown argument: %s" % extra[0], "carried_out": False}
+            a = args.get("address")
+            try:
+                av = int(a, 16) if isinstance(a, str) else a
+            except ValueError:
+                av = None
+            if not isinstance(av, int) or isinstance(av, bool) or not (0x08000000 <= av < 0x08100000 or 0x24000000 <= av < 0x24080000):
+                return {"ok": False, "error": "address must be a code address in the main flash or AXI SRAM (a hex string or an integer)",
+                        "carried_out": False}
+            keyed = args.get("keyed", False)
+            if not isinstance(keyed, bool):
+                return {"ok": False, "error": "keyed must be true or false", "carried_out": False}
+            st = [k for k in ("from_us", "in_us") if k in args]
+            en = [k for k in ("for_us", "until_us") if k in args]
+            if len(st) > 1 or len(en) > 1:
+                return {"ok": False, "error": "give at most one of from_us or in_us, and of for_us or until_us", "carried_out": False}
+            for k in st + en:
+                v = args[k]
+                if not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > (1 << 62):
+                    return {"ok": False, "error": "%s must be a non-negative integer" % k, "carried_out": False}
+            now = None
+            if (st and st[0] == "in_us") or not st or (en and en[0] == "for_us"):
+                t = agent.ask("time")
+                if not t or not t.startswith("time "):
+                    return {"ok": False, "error": (t or "emulator not ready").replace("err ", "", 1)}
+                now = int(float(t.split()[1]))
+            fr = args["from_us"] if st and st[0] == "from_us" else now + (args["in_us"] if st else 0)
+            to = 0
+            if en:
+                to = args["until_us"] if en[0] == "until_us" else fr + args["for_us"]
+                if to <= fr:
+                    return {"ok": False, "error": "the end must come after the start", "carried_out": False}
+            r = agent.ask("pcgap arm %x %d %d %d" % (av, fr, to, 1 if keyed else 0))
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1), "carried_out": False}
+            return {"ok": True, "value": {"state": "armed", "address": "0x%08X" % (av & ~1), "from_us": fr,
+                                          "until_us": to or None, "keyed": keyed}}
         if op == "adc.stall":
             # 2026-12-30 (gate through the coordinator): {signal?: supply|forward|reverse|pa_current|pa_temp|any (default
             # any), keyed?: bool (default false: only a conversion while RF is on hangs), at_us | in_us (default now),
