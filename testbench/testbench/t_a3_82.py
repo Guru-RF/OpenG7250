@@ -673,9 +673,27 @@ def tick_call_info(pre: dict | None, post: dict | None) -> str:
             + (f"risen, the run's longest call {b} us" if risen else f"not risen, the run's calls at most {b} us"))
 
 
-TICK_GAP_PART = (f"the longest gap between two tick_limits entries under the duty at most {TICK_GAP_MAX_US / 1000:g} "
-                 "ms (10 ms less the 2 ms tick): not judged, no measure of the gap yet (GET_STATS step_tick_limits_us "
-                 "is the longest single call, fw-m4 30 Dec; the gap's source asked of fw-m4 and gate)")
+PCGAP = "hw.pcgap"  # emu (next push): one hook at an address, the gaps between its hits, keyed only where asked
+
+
+def tick_limits_addr(ctx) -> int | None:
+    """P2::tick_limits' entry for hw.pcgap (the image's ELF symbol, Thumb bit cleared; it changes per image): param
+    a3_82_tick_limits_addr (hex or decimal), None where not given."""
+    v = ctx.params.get("a3_82_tick_limits_addr")
+    if v in (None, ""):
+        return None
+    return (int(str(v), 0) if isinstance(v, str) else int(v)) & ~1
+
+
+def tick_gap_point(rec: dict | None) -> tuple[bool | None, str]:
+    """Gate (30 Dec): the longest gap between two tick_limits entries keyed under the duty at most TICK_GAP_MAX_US,
+    from hw.pcgap's read (keyed: only gaps with both ends keyed count). No read or no gap counted: no verdict."""
+    if not rec or rec.get("longest_gap_us") is None or not rec.get("count"):
+        return None, f"hw.pcgap gave no gap ({rec})"
+    g = rec["longest_gap_us"]
+    return g <= TICK_GAP_MAX_US, (f"longest keyed gap {g} us from {rec.get('longest_from_us')} (keyed "
+                                  f"{rec.get('longest_keyed')}), {rec.get('count')} entries {rec.get('first_us')} to "
+                                  f"{rec.get('last_us')}; over 2/5/19 ms {rec.get('gaps_over_us')}")
 
 
 def kt_ref_choice(ctx) -> str:
@@ -778,10 +796,17 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
             s2 = swr_s2_in_force(h)  # (1) of the SWR row's preconditions (fw-m4, 30 Dec), unkeyed
             from .t_0142 import stats_now
             st_pre, st_post = stats_now(ctx), None  # the longest tick_limits call before the key (tick_call_info)
+            addr, pcgap_rec, pcgap_why = tick_limits_addr(ctx), None, None
+            if PCGAP not in ctx.endpoint.get("fixtures", []):
+                pcgap_why = f"blocked: needs {PCGAP} (emu's next push)"
+            elif addr is None:
+                pcgap_why = "P2::tick_limits' address not given (param a3_82_tick_limits_addr, from the image's ELF)"
             with iq_feed(ctx, h, 0.05):
                 p.o.set(ptt=True)
                 p.o.idle(0.1)
                 t_s = mark(ctx)
+                if pcgap_why is None:  # the tick_limits entries' gaps over the duty's run, keyed only
+                    ctx.fixture(PCGAP, address=addr, in_us=0, for_us=int((secs + 1) * 1e6), keyed=True)
                 try:
                     ctx.fixture(STALL, **duty_args(secs, share))
                 except Skip as e:
@@ -855,6 +880,8 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 rf_ev = p.events()
                 ended = end_duty(ctx)  # after the judged points (emu f82g: read while running, the end None)
                 st_post = stats_now(ctx)  # unkeyed by the keyed timeout: the longest tick_limits call after the run
+                if pcgap_why is None:
+                    pcgap_rec = ctx.fixture(PCGAP, read=True) or {}
         finally:
             if ended is None:  # a raise before the points: the duty ended all the same, the next arm not refused
                 ended = end_duty(ctx)
@@ -953,8 +980,14 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     # exists; the longest single tick_limits call (step_tick_limits_us, fw-m4) shown as information
     ctx.check(f"information (not judged): {label}: the longest single tick_limits call (GET_STATS "
               f"{TICK_CALL_FIELD}, a running maximum since the net task started)", True, tick_call_info(st_pre, st_post))
-    ctx.part(f"{label}: {TICK_GAP_PART}")
-    ctx.no_pass = True
+    name = (f"{label}: the longest gap between two tick_limits entries keyed under the duty at most "
+            f"{TICK_GAP_MAX_US / 1000:g} ms (10 ms less the 2 ms tick; {PCGAP})")
+    ok, d = (None, pcgap_why) if pcgap_why else tick_gap_point(pcgap_rec)
+    if ok is None:
+        ctx.part(f"{name}: {d}")
+        ctx.no_pass = True
+    else:
+        ctx.check(f"{pre}{name}", ok or not loaded, d)
     # no IWDG reset
     from .t_a3_emu import console_lines
     cause = reset_cause(ctx)

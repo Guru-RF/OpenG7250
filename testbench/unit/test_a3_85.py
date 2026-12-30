@@ -107,11 +107,45 @@ class Row(unittest.TestCase):
         with mock.patch.object(A, "Host", lambda net: mock.MagicMock()), \
                 mock.patch("testbench.t_emu_a3.tx_path", lambda c_, h: True), \
                 mock.patch.object(c, "need", lambda *a: None), \
-                mock.patch.object(A, "cycle", lambda c_, k, rng, tally, detailed: got.append((k, detailed))):
+                mock.patch.object(A, "cycle", lambda c_, k, rng, tally, detailed: got.append((k, detailed))), \
+                mock.patch.object(A, "hold_at_start", lambda c_: got.append("start")):
             A.t_a3_85(c)
-        self.assertEqual(got, [(0, True), (1, False), (2, False)])
-        self.assertTrue(any("hold still in place at the start" in p for p in c.parts))
-        self.assertTrue(c.no_pass)
+        self.assertEqual(got, [(0, True), (1, False), (2, False), "start"])
+
+    def test_hold_at_start(self):
+        """(c), keep_over_reset (emu's next push): armed unkeyed and kept, a RESTART, the fault from the first read;
+        cleared and a RESTART after; a refusal a part."""
+        from unittest import mock
+        calls, regs = [], {"safety": 1, "code": 9, "class": 2}
+        c = ctx(("adc.stall",))
+
+        def fix(name, **kw):
+            calls.append((name, kw))
+            return {"state": "held", "held_at_us": 5} if kw.get("read") else {}
+        with mock.patch.object(c, "fixture", fix), mock.patch.object(A, "Host", lambda net: mock.MagicMock()), \
+                mock.patch("testbench.t_a3_82.restart", lambda c_, label: calls.append(("restart", label))), \
+                mock.patch("testbench.t_m3_faults.state", lambda h: regs):
+            A.hold_at_start(c)
+        self.assertEqual(calls[0], ("adc.stall", {"signal": "forward", "keyed": False, "keep_over_reset": True}))
+        self.assertEqual([x[0] for x in calls], ["adc.stall", "restart", "adc.stall", "adc.stall", "restart"])
+        self.assertEqual(calls[3], ("adc.stall", {"clear": True}))
+        self.assertTrue(c.checks[0]["ok"], c.checks)
+        regs = {"safety": 0, "code": 0, "class": 0}
+        c2 = ctx(("adc.stall",))
+        with mock.patch.object(c2, "fixture", lambda name, **kw: {}), \
+                mock.patch.object(A, "Host", lambda net: mock.MagicMock()), \
+                mock.patch("testbench.t_a3_82.restart", lambda c_, label: None), \
+                mock.patch("testbench.t_m3_faults.state", lambda h: regs):
+            A.hold_at_start(c2)
+        self.assertFalse(c2.checks[0]["ok"])
+
+        def refuse(name, **kw):
+            raise core.Skip("unknown argument keep_over_reset")
+        c3 = ctx(("adc.stall",))
+        with mock.patch.object(c3, "fixture", refuse):
+            A.hold_at_start(c3)
+        self.assertTrue(c3.no_pass)
+        self.assertIn("refused keep_over_reset", c3.parts[0])
 
     def test_the_arm_in_emus_form(self):
         """emu c06551d6: {signal: forward, keyed: true} (sticky on the detailed cycle), {read: true}, {clear: true}."""

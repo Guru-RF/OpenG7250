@@ -591,14 +591,32 @@ class DutyPoints(unittest.TestCase):
         self.assertIn("risen, the run's longest call 9000 us", S.tick_call_info({F: 3_000}, {F: 9_000}))
         self.assertIn("not risen, the run's calls at most 3000 us", S.tick_call_info({F: 3_000}, {F: 3_000}))
         self.assertIn("no step_tick_limits_us", S.tick_call_info({}, {}))
-        self.assertIn("not judged, no measure of the gap yet", S.TICK_GAP_PART)
         import inspect
         src = inspect.getsource(S.duty_case)
-        self.assertNotIn("tick_gap_point", src)
-        self.assertIn('ctx.part(f"{label}: {TICK_GAP_PART}")', src)
         self.assertIn("tick_call_info(st_pre, st_post)", src)
         self.assertLess(src.index("st_pre, st_post = stats_now(ctx), None"), src.index("p.o.set(ptt=True)"))
         self.assertLess(src.index("ended = end_duty(ctx)  # after"), src.index("st_post = stats_now(ctx)  # unkeyed"))
+
+    def test_tick_gap_by_pcgap(self):
+        """Gate and emu (30 Dec): hw.pcgap's longest keyed gap between two tick_limits entries at most 8 ms; no gap a
+        part; the address from a3_82_tick_limits_addr (Thumb bit cleared); without the fixture or the address a part."""
+        rec = {"state": "ended", "count": 7000, "longest_gap_us": 8_000, "longest_from_us": 5, "longest_keyed": True,
+               "first_us": 1, "last_us": 9, "gaps_over_us": {"2000": 3, "5000": 1, "19000": 0}}
+        self.assertTrue(S.tick_gap_point(rec)[0])
+        self.assertFalse(S.tick_gap_point(dict(rec, longest_gap_us=8_001))[0])
+        self.assertIsNone(S.tick_gap_point(dict(rec, count=0))[0])
+        self.assertIsNone(S.tick_gap_point(None)[0])
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        c.params = {"a3_82_tick_limits_addr": "0x08012345"}
+        self.assertEqual(S.tick_limits_addr(c), 0x08012344)
+        c.params = {}
+        self.assertIsNone(S.tick_limits_addr(c))
+        import inspect
+        src = inspect.getsource(S.duty_case)
+        self.assertIn("ctx.fixture(PCGAP, address=addr, in_us=0, for_us=int((secs + 1) * 1e6), keyed=True)", src)
+        self.assertLess(src.index("ctx.fixture(PCGAP, address=addr"), src.index("ctx.fixture(STALL, **duty_args"))
+        self.assertLess(src.index("ended = end_duty(ctx)  # after"), src.index("pcgap_rec = ctx.fixture(PCGAP, read=True)"))
+        self.assertIn('pcgap_why = f"blocked: needs {PCGAP} (emu\'s next push)"', src)
 
     def test_kt_ref_choice(self):
         """Gate (30 Dec): the reference prepared both ways, net.log's last send (default) or key.log's last taken."""

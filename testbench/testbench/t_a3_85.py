@@ -12,8 +12,8 @@ a3_85_fault_code; class 2) entered and logged (the console's fault line), fault_
 dropped with TX_ARM_STATE drop reason 6 FAULT; an arm request refused (IN_FAULT), the next PTT edge not keying,
 FAULT_CLEAR rejected with NOT_CLEARABLE.
 (c) recovery only after a reset: after each RESTART with the hold released, FAULT_CODE 0, a new arm accepted and a
-PTT edge keying (tallied). With the hold in place at the start: a part (adc.stall drops its arm and its hold at an MCU
-reset, emu c06551d6).
+PTT edge keying (tallied); with the hold in place at the start (adc.stall keep_over_reset, emu's next push),
+SENSOR_IMPLAUSIBLE again from the first read (hold_at_start; a fixture refusing keep_over_reset: a part).
 
 The fixture (emu c06551d6; FIXTURES.md): adc.stall {signal (supply, forward, reverse, pa_current, pa_temp, or any),
 keyed (only a conversion made while RF is on is held), at_us since boot or in_us from now, sticky}; {clear: true}
@@ -258,6 +258,41 @@ def cycle(ctx: Ctx, k: int, rng: random.Random, tally: Tally, detailed: bool) ->
               k, ok and code_after == 0, f"FAULT_CODE {code_after}; {d}")
 
 
+def hold_at_start(ctx: Ctx) -> None:
+    """(c) with the hold in place at the start (emu, next push: adc.stall keep_over_reset keeps the arm over an MCU
+    reset, a power-on drops it; the kept arm holds the first matching conversion after the boot): armed unkeyed
+    (keyed false) and kept, a RESTART, then SENSOR_IMPLAUSIBLE again from the first read (FAULT_CODE, class 2); the
+    arm cleared and a RESTART after. A fixture that refuses keep_over_reset: a part."""
+    from .core import Skip
+    from .t_a3_82 import restart
+    from .t_m3_faults import state
+    code = fail_code(ctx)
+    try:
+        ctx.fixture(ADC_STALL, signal="forward", keyed=False, keep_over_reset=True)
+    except Skip as e:
+        ctx.part(f"(c) with the hold still in place at the start: adc.stall refused keep_over_reset ({e}), not run")
+        ctx.no_pass = True
+        return
+    try:
+        restart(ctx, "T-A3-85 (c): the RESTART with the hold kept over it")
+        with Host(ctx.net) as h:
+            h.start()
+            h.recv(0.3)
+            regs = state(h)
+            h.stop()
+        rec = ctx.fixture(ADC_STALL, read=True) or {}
+    finally:
+        try:
+            ctx.fixture(ADC_STALL, clear=True)
+        except Exception:  # noqa: BLE001 - the clear is the cleanup's
+            pass
+    ctx.check(f"(c) with the hold still in place at the start: SENSOR_IMPLAUSIBLE again from the first read "
+              f"(FAULT_CODE {code}, class 2; T-A3-65)", regs.get("code") == code and regs.get("class") == FAULT_CLASS_2,
+              f"SAFETY_STATE {regs.get('safety')}, FAULT_CODE {regs.get('code')}, FAULT_CLASS {regs.get('class')}; "
+              f"adc.stall {', '.join(f'{k} {rec.get(k)}' for k in ('state', 'held_at_us', 'end_by', 'holds'))}")
+    restart(ctx, "T-A3-85 (c): the RESTART after the kept hold is cleared")
+
+
 @test("T-A3-85")
 def t_a3_85(ctx: Ctx) -> None:
     """A failed sensor reading on the emulator (spec c40467b8, 0d64b832); see the module text. Blocked without
@@ -274,6 +309,4 @@ def t_a3_85(ctx: Ctx) -> None:
     for k in range(runs(ctx)):
         cycle(ctx, k, rng, tally, detailed=k == 0)
     tally.emit(ctx)
-    ctx.part("(c) with the hold still in place at the start: not set up (adc.stall drops its arm and its hold at an MCU "
-             "reset, emu c06551d6); SENSOR_IMPLAUSIBLE from the first read is T-A3-65's")
-    ctx.no_pass = True
+    hold_at_start(ctx)
