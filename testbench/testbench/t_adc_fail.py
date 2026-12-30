@@ -3,8 +3,9 @@ spec is answering whether code 9 applies from the failure mark). emu's adc.stall
 never ends (c06551d6, local, after its read fix): keyed by PTT with DUC I&Q, the forward reading's conversion held
 once ({signal: forward, keyed: true}): RF off within Table A3-2's bound (10 ms, the plausibility row, spec 32b32083:
 a failed reader with bit 4 = 1 gives SENSOR_IMPLAUSIBLE within 10 ms and unkeys) of the conversion held, with
-FAULT_CODE 9 SENSOR_IMPLAUSIBLE (or the code spec names: param adc_fail_code), FAULT_CLASS 2, TX_STATE unkey reason 5
-(fault); the next key refused; after {clear: true} (the conversion completes) still refused: the fault holds until a
+FAULT_CODE 9 SENSOR_IMPLAUSIBLE (or the code spec names: param adc_fail_code), FAULT_CLASS 2, unkeyed by LIMIT_SENSOR
+(TX_STATE reason 4, limit id 9, LIMIT_STATUS bit 25) or by SENSOR_IMPLAUSIBLE (reason 5), whichever first (spec 604f2bc3,
+2205d4bd); the next key refused; after {clear: true} (the conversion completes) still refused: the fault holds until a
 reset; after a RESTART, keyed again. The same held sticky (every matching conversion held again): still refused 2 s
 later, no recovery without a reset; after the RESTART (an MCU reset drops the arm and the hold) keyed again.
 
@@ -22,6 +23,8 @@ from .p2 import TX_STATE, Host
 
 ADC_STALL = "adc.stall"  # emu c06551d6
 SENSOR_IMPLAUSIBLE, FAULT_CLASS_2, UNKEY_FAULT = 9, 2, 5
+UNKEY_LIMIT, LIMIT_SENSOR_ID = 4, 9  # spec 604f2bc3, 2205d4bd: the failed reader's limit row LIMIT_SENSOR (id 9)
+LIMIT_SENSOR_BIT = 16 + LIMIT_SENSOR_ID  # LIMIT_STATUS bit 16 + id (spec 2205d4bd, as openg7250 relays it)
 FAIL_BOUND_MS = 10  # Table A3-2's plausibility row (spec 32b32083): within 10 ms; from the conversion held (pending spec)
 HELD_WAIT_S = 0.5  # radio time for the arm to find a forward conversion made while RF is on
 STICKY_HOLD_S = 2.0  # sticky: still refused this long after the fault, no recovery without a reset
@@ -41,10 +44,26 @@ def held_point(rec: dict, sticky: bool) -> tuple[bool, str]:
                 f"sticky {rec.get('sticky')}, holds {rec.get('holds')}, end_by {rec.get('end_by')}")
 
 
+def unkey_by(ts: int | None, ls: int | None) -> tuple[bool, str]:
+    """openg7250 (30 Dec; spec 604f2bc3, 2205d4bd; T-A3-84 (a)'s rule): a failed reader unkeys by its limit row,
+    TX_STATE unkey reason 4 with limit id 9 (LIMIT_SENSOR) and LIMIT_STATUS bit 16 + 9 set, or by SENSOR_IMPLAUSIBLE
+    (reason 5, fault), whichever unkeys first; unkeyed (bit 0 clear) either way."""
+    if ts is None or ts & 1:
+        return False, f"TX_STATE {None if ts is None else hex(ts)}: not unkeyed"
+    r, lid = ts >> 16 & 0xFF, ts >> 24 & 0xFF
+    bit = None if ls is None else ls >> LIMIT_SENSOR_BIT & 1
+    d = f"TX_STATE {hex(ts)}: unkey reason {r}, limit id {lid}; LIMIT_STATUS {None if ls is None else hex(ls)} (bit " \
+        f"{LIMIT_SENSOR_BIT} {bit})"
+    if r == UNKEY_LIMIT:
+        return lid == LIMIT_SENSOR_ID and bit == 1, d + " (by LIMIT_SENSOR: limit id 9 and the bit wanted)"
+    return r == UNKEY_FAULT, d + " (by SENSOR_IMPLAUSIBLE: reason 5 wanted)"
+
+
 def reaction_point(held_us: int | None, off: int | None, how: str, regs: dict, ts: int | None, code: int,
-                   bound_ms: float = FAIL_BOUND_MS) -> list[tuple[str, bool, str]]:
+                   bound_ms: float = FAIL_BOUND_MS, ls: int | None = None) -> list[tuple[str, bool, str]]:
     """Table A3-2's reaction to the failed reading: RF off (a state: rf.log rf 0, drive 0, PB14 low, the FPGA's RF
-    off) within bound_ms of the conversion held; the fault state with `code`, class 2; unkeyed with reason 5."""
+    off) within bound_ms of the conversion held; the fault state with `code`, class 2; unkeyed by LIMIT_SENSOR or by
+    SENSOR_IMPLAUSIBLE, whichever first (unkey_by, LIMIT_STATUS `ls`)."""
     dt = None if held_us is None or off is None else off - held_us
     return [
         (f"RF off within {bound_ms:g} ms of the conversion held (Table A3-2; spec 32b32083)",
@@ -53,9 +72,8 @@ def reaction_point(held_us: int | None, off: int | None, how: str, regs: dict, t
         (f"FAULT_CODE {code} (SENSOR_IMPLAUSIBLE), FAULT_CLASS 2",
          regs.get("code") == code and regs.get("class") == FAULT_CLASS_2 and bool(regs.get("safety")),
          f"SAFETY_STATE {regs.get('safety')}, FAULT_CODE {regs.get('code')}, FAULT_CLASS {regs.get('class')}"),
-        ("unkeyed with TX_STATE unkey reason 5 (fault)",
-         ts is not None and not ts & 1 and ts >> 16 & 0xFF == UNKEY_FAULT,
-         f"TX_STATE {None if ts is None else hex(ts)}"),
+        ("unkeyed by LIMIT_SENSOR (reason 4, limit id 9, LIMIT_STATUS bit 25) or by SENSOR_IMPLAUSIBLE (reason 5), "
+         "whichever first (spec 604f2bc3, 2205d4bd)", *unkey_by(ts, ls)),
     ]
 
 
@@ -84,7 +102,7 @@ def one_case(ctx: Ctx, sticky: bool) -> None:
     label = "sticky" if sticky else "once"
     code = fail_code(ctx)
     trace_restart(ctx)
-    rec, regs, ts, refused, after_clear, still = {}, {}, None, None, None, None
+    rec, regs, ts, ls, refused, after_clear, still = {}, {}, None, None, None, None, None
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
 
@@ -112,7 +130,8 @@ def one_case(ctx: Ctx, sticky: bool) -> None:
                     if rec.get("state") in ("held", "ended") or mark(ctx) - t0 >= HELD_WAIT_S * 1e6:
                         break
                 p.o.idle(FAIL_BOUND_MS / 1000 + 0.05)
-                regs, ts = state(h), read(h, TX_STATE)
+                from .t_a3_81 import LIMIT_STATUS
+                regs, ts, ls = state(h), read(h, TX_STATE), read(h, LIMIT_STATUS)
                 refused = edge()
                 if sticky:
                     p.o.idle(STICKY_HOLD_S)
@@ -135,7 +154,7 @@ def one_case(ctx: Ctx, sticky: bool) -> None:
     ctx.check(f"({label}) adc.stall held the forward reading's conversion while keyed", ok, d)
     held_us = rec.get("held_at_us")
     off, how = rf_off_state(rf_ev, events, held_us) if held_us is not None else (None, "no conversion held")
-    for name, ok, d in reaction_point(held_us, off, how, regs, ts, code):
+    for name, ok, d in reaction_point(held_us, off, how, regs, ts, code, ls=ls):
         ctx.check(f"({label}) {name}", ok, d)
     ok, d = refused_point(refused)
     ctx.check(f"({label}) the next key refused", ok, d)

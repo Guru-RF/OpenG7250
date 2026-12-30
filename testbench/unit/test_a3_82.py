@@ -576,24 +576,23 @@ class DutyPoints(unittest.TestCase):
         self.assertIn("the row's setup: the keyed timeout's stretch unkeyed by reason 2", src)
         self.assertIn("ok, d = underrun_point(off, t_uf, kt_ms)", src)
 
-    def test_tick_gap_point(self):
-        """Gate (30 Dec): the longest gap between two tick_limits entries under the duty at most 8 ms, from GET_STATS
-        step_tick_limits_us before the key and after the duty, read as a running maximum."""
-        F = S.TICK_GAP_FIELD
-        self.assertEqual(S.tick_gap_point({F: 3_000}, {F: 8_000})[0], True)
-        self.assertEqual(S.tick_gap_point({F: 3_000}, {F: 8_001})[0], False)
-        self.assertEqual(S.tick_gap_point({}, {F: 9_000})[0], False, "no value before: the after value judged")
-        self.assertEqual(S.tick_gap_point({F: 6_000}, {F: 6_000})[0], True, "not risen, within the bound")
-        self.assertIsNone(S.tick_gap_point({F: 20_000}, {F: 20_000})[0], "hidden by an earlier case's longer gap")
-        ok, d = S.tick_gap_point({}, {"rx_lost": 0})
-        self.assertIsNone(ok)
-        self.assertIn("no step_tick_limits_us", d)
-        self.assertIsNone(S.tick_gap_point(None, None)[0])
+    def test_tick_call_info_and_gap_part(self):
+        """fw-m4 (30 Dec): step_tick_limits_us is the longest single tick_limits call, a running maximum since the net
+        task started, not the gap between two ticks: shown as information; gate's 8 ms gap a part until a gap measure
+        exists."""
+        F = S.TICK_CALL_FIELD
+        self.assertEqual(F, "step_tick_limits_us")
+        self.assertIn("risen, the run's longest call 9000 us", S.tick_call_info({F: 3_000}, {F: 9_000}))
+        self.assertIn("not risen, the run's calls at most 3000 us", S.tick_call_info({F: 3_000}, {F: 3_000}))
+        self.assertIn("no step_tick_limits_us", S.tick_call_info({}, {}))
+        self.assertIn("not judged, no measure of the gap yet", S.TICK_GAP_PART)
         import inspect
         src = inspect.getsource(S.duty_case)
+        self.assertNotIn("tick_gap_point", src)
+        self.assertIn('ctx.part(f"{label}: {TICK_GAP_PART}")', src)
+        self.assertIn("tick_call_info(st_pre, st_post)", src)
         self.assertLess(src.index("st_pre, st_post = stats_now(ctx), None"), src.index("p.o.set(ptt=True)"))
         self.assertLess(src.index("ended = end_duty(ctx)  # after"), src.index("st_post = stats_now(ctx)  # unkeyed"))
-        self.assertIn("ok, d = tick_gap_point(st_pre, st_post)", src)
 
     def test_kt_ref_choice(self):
         """Gate (30 Dec): the reference prepared both ways, net.log's last send (default) or key.log's last taken."""

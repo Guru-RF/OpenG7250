@@ -33,8 +33,24 @@ class Points(unittest.TestCase):
         self.assertFalse(A.reaction_point(1_000_000, 1_001_000, "x", dict(regs, code=19), ts, 9)[1][1])
         self.assertFalse(A.reaction_point(1_000_000, 1_001_000, "x", dict(regs, **{"class": 1}), ts, 9)[1][1])
         self.assertFalse(A.reaction_point(1_000_000, 1_001_000, "x", regs, ts | 1, 9)[2][1], "still keyed")
-        self.assertFalse(A.reaction_point(1_000_000, 1_001_000, "x", regs, 2 << 16, 9)[2][1], "reason 2, not 5")
+        self.assertFalse(A.reaction_point(1_000_000, 1_001_000, "x", regs, 2 << 16, 9)[2][1], "reason 2")
         self.assertTrue(A.reaction_point(1_000_000, 1_001_000, "x", dict(regs, code=11), ts, 11)[1][1], "spec's code")
+
+    def test_unkey_by_limit_sensor_or_fault(self):
+        """openg7250, 30 Dec (spec 604f2bc3, 2205d4bd; T-A3-84 (a)'s rule): reason 4 with limit id 9 and LIMIT_STATUS
+        bit 25, or reason 5; reason 4 with another id or without the bit fails."""
+        lim = (A.LIMIT_SENSOR_ID << 24) | (A.UNKEY_LIMIT << 16)
+        bit = 1 << A.LIMIT_SENSOR_BIT
+        self.assertEqual(A.LIMIT_SENSOR_BIT, 25)
+        self.assertTrue(A.unkey_by(lim, bit)[0])
+        self.assertTrue(A.unkey_by(A.UNKEY_FAULT << 16, 0)[0])
+        self.assertFalse(A.unkey_by(lim, 0)[0], "the bit not set")
+        self.assertFalse(A.unkey_by(lim, None)[0], "LIMIT_STATUS not read")
+        self.assertFalse(A.unkey_by((2 << 24) | (A.UNKEY_LIMIT << 16), bit)[0], "the SWR limit, not LIMIT_SENSOR")
+        self.assertFalse(A.unkey_by(lim | 1, bit)[0], "still keyed")
+        self.assertFalse(A.unkey_by(2 << 16, bit)[0], "the keyed timeout")
+        r = A.reaction_point(1_000_000, 1_001_000, "x", {"safety": 1, "code": 9, "class": 2}, lim, 9, ls=bit)
+        self.assertTrue(r[2][1], r[2])
 
     def test_refused_and_keyed(self):
         self.assertTrue(A.refused_point(0x00050000)[0])
@@ -68,6 +84,8 @@ class Body(unittest.TestCase):
         """RF on before the arm; the reaction read after the bound; the next key, (sticky) still refused later, the
         clear, still refused; the RESTART; keyed again."""
         src = inspect.getsource(A.one_case)
+        self.assertIn("regs, ts, ls = state(h), read(h, TX_STATE), read(h, LIMIT_STATUS)", src)
+        self.assertIn("reaction_point(held_us, off, how, regs, ts, code, ls=ls)", src)
         keys = ("wait_rf_on(ctx, p)", "ctx.fixture(ADC_STALL, signal=", "p.o.idle(FAIL_BOUND_MS / 1000 + 0.05)",
                 "refused = edge()", "still = (edge(), state(h).get(\"code\"))", "ctx.fixture(ADC_STALL, clear=True)",
                 "after_clear = edge()", "restart(ctx,", "ok, d = keyed_point(read(h, TX_STATE))")

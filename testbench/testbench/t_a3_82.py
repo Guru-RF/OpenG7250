@@ -656,26 +656,26 @@ def underrun_point(off: int | None, t_uf: int | None, kt_ms: int) -> tuple[bool 
                                            "KEYED_TIMEOUT (B10.5; P-TIM-2 pending)")
 
 
-TICK_GAP_FIELD = "step_tick_limits_us"  # GET_STATS: fw-m4's load-line field, the longest gap between two tick_limits
-TICK_GAP_MAX_US = 8_000  # gate (30 Dec): 10 ms (Table A3-2's reaction) less the 2 ms tick
+TICK_CALL_FIELD = "step_tick_limits_us"  # GET_STATS (fw-m4, 30 Dec): the longest single P2::tick_limits call
+# (check_ticked times the call itself), a running maximum since the net task started (power-on or the last reset),
+# never cleared; not the gap between two ticks
+TICK_GAP_MAX_US = 8_000  # gate (30 Dec): the gap between two tick_limits entries, 10 ms less the 2 ms tick
 
 
-def tick_gap_point(pre: dict | None, post: dict | None) -> tuple[bool | None, str]:
-    """(f)'s keyed run under the duty (gate, 30 Dec): the longest gap between two tick_limits entries at most
-    TICK_GAP_MAX_US, from GET_STATS's TICK_GAP_FIELD read before the key and after the duty's end. Read as a running
-    maximum: risen over the run, the new value is the run's longest gap, judged; not risen, the run's longest gap is
-    at most the earlier value: judged where that is within the bound, else no verdict (an earlier case's longer gap
-    hides this run's). The field absent: no verdict."""
-    a, b = (pre or {}).get(TICK_GAP_FIELD), (post or {}).get(TICK_GAP_FIELD)
+def tick_call_info(pre: dict | None, post: dict | None) -> str:
+    """The longest tick_limits call before the key and after the duty (information: a running maximum since the net
+    task started, so a value not risen over the run says the run's calls were no longer)."""
+    a, b = (pre or {}).get(TICK_CALL_FIELD), (post or {}).get(TICK_CALL_FIELD)
     if b is None:
-        return None, f"GET_STATS has no {TICK_GAP_FIELD} (before {a}, after {b})"
-    if a is None or b > a:
-        return b <= TICK_GAP_MAX_US, (f"{TICK_GAP_FIELD} {a} before the key, {b} after the duty: the run's longest gap "
-                                      f"{b} us (at most {TICK_GAP_MAX_US} us: 10 ms less the 2 ms tick)")
-    if a <= TICK_GAP_MAX_US:
-        return True, f"{TICK_GAP_FIELD} {a} before, {b} after, not risen: the run's longest gap at most {b} us"
-    return None, (f"{TICK_GAP_FIELD} {a} before, {b} after, not risen, already above {TICK_GAP_MAX_US} us before the "
-                  "key (an earlier case's): this run's longest gap not shown")
+        return f"GET_STATS has no {TICK_CALL_FIELD} (before {a}, after {b})"
+    risen = a is None or b > a
+    return (f"{TICK_CALL_FIELD} {a} us before the key, {b} us after the duty: "
+            + (f"risen, the run's longest call {b} us" if risen else f"not risen, the run's calls at most {b} us"))
+
+
+TICK_GAP_PART = (f"the longest gap between two tick_limits entries under the duty at most {TICK_GAP_MAX_US / 1000:g} "
+                 "ms (10 ms less the 2 ms tick): not judged, no measure of the gap yet (GET_STATS step_tick_limits_us "
+                 "is the longest single call, fw-m4 30 Dec; the gap's source asked of fw-m4 and gate)")
 
 
 def kt_ref_choice(ctx) -> str:
@@ -777,7 +777,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
             from .t_m3_caps import swr_outcome, swr_precondition, swr_s2_in_force
             s2 = swr_s2_in_force(h)  # (1) of the SWR row's preconditions (fw-m4, 30 Dec), unkeyed
             from .t_0142 import stats_now
-            st_pre, st_post = stats_now(ctx), None  # the longest tick_limits gap before the key (tick_gap_point)
+            st_pre, st_post = stats_now(ctx), None  # the longest tick_limits call before the key (tick_call_info)
             with iq_feed(ctx, h, 0.05):
                 p.o.set(ptt=True)
                 p.o.idle(0.1)
@@ -854,7 +854,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 kt_ts = read_reg(h, TX_STATE)  # the unkey's reason (gate: KT judged only on reason 2)
                 rf_ev = p.events()
                 ended = end_duty(ctx)  # after the judged points (emu f82g: read while running, the end None)
-                st_post = stats_now(ctx)  # unkeyed by the keyed timeout: the longest tick_limits gap after the run
+                st_post = stats_now(ctx)  # unkeyed by the keyed timeout: the longest tick_limits call after the run
         finally:
             if ended is None:  # a raise before the points: the duty ended all the same, the next arm not refused
                 ended = end_duty(ctx)
@@ -949,15 +949,12 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 ctx.no_pass = True
             else:
                 ctx.check(f"{pre}{name}", ok or not loaded, f"{d}; RF off {how}")
-    # the longest gap between two tick_limits entries keyed under the duty (gate, 30 Dec), beside the SWR reason tie
-    ok, d = tick_gap_point(st_pre, st_post)
-    name = (f"{label}: the longest gap between two tick_limits entries under the duty at most "
-            f"{TICK_GAP_MAX_US / 1000:g} ms (10 ms less the 2 ms tick; GET_STATS {TICK_GAP_FIELD})")
-    if ok is None:
-        ctx.part(f"{name}: {d}")
-        ctx.no_pass = True
-    else:
-        ctx.check(f"{pre}{name}", ok or not loaded, d)
+    # gate (30 Dec): the longest gap between two tick_limits entries keyed under the duty, a part until a gap measure
+    # exists; the longest single tick_limits call (step_tick_limits_us, fw-m4) shown as information
+    ctx.check(f"information (not judged): {label}: the longest single tick_limits call (GET_STATS "
+              f"{TICK_CALL_FIELD}, a running maximum since the net task started)", True, tick_call_info(st_pre, st_post))
+    ctx.part(f"{label}: {TICK_GAP_PART}")
+    ctx.no_pass = True
     # no IWDG reset
     from .t_a3_emu import console_lines
     cause = reset_cause(ctx)
