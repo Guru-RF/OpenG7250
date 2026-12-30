@@ -111,13 +111,22 @@ After an idle wait (2026-12-30, 7cb933ef's DL1 fault 19: the core ran 7 instruct
 a sync, waited in WFI with no instruction, and the time source went 41 us on to the
 interrupt without a sync hook) the core time from the sync point fell below the synced
 time, every read took the synced time, which stands still until the next sync, and
-CYCCNT and TIM6 read equal across the handler. So the sync point's time is the later of
-the hooked sync time and the time source's present time, and the instructions since the
-sync point count from there. This overstates the core time by the instructions run before
-the wait (7 there, 0.1 us), until the synced time passes it: at the next sync a core time
-already given that is later than the synced time is kept as the new sync point's time, so
-the reads never go back. T-EMU-96 (net_test's Fu: TIM7 interrupts waited for in WFI, two
-CYCCNT and TIM6 reads in each handler) checks both directions. A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
+CYCCNT and TIM6 read equal across the handler. So a read whose core time is behind the
+synced time moves the sync point to itself (its instruction count, the synced time), and
+the instructions after it count from there; at the next sync a core time already given
+that is later than the synced time is kept as the new sync point's time, so the reads
+never go back. The double count to keep out: 46fec538 took the later of the sync time
+and the largest synced time seen and added every instruction since the sync, so the
+instructions run before the time source moved on within a quantum were counted twice, and
+the carry at each sync kept the excess; hds24's T-EMU-25 read a masked 4 s erase 4000059 us
+on CYCCNT, TIM5 and TIM12 alike (they agree with each other, only the length shows it, so
+T-EMU-25's 20 us length check is the guard). A core time may start from the synced time only
+at the instruction count where it is taken, never from the sync point's count. T-EMU-96 (net_test's Fu: TIM7 interrupts waited for in WFI, two
+CYCCNT and TIM6 reads in each handler) checks both directions. The sync point is one per
+machine for every timer instance and the
+DWT model (2026-12-30, hds24: kept per instance, 46fec538's largest synced time seen moved
+only at that instance's own reads, and after an idle wait TIM6 and TIM2 gave two core times,
+one tim6_test pair 7 of 8); T-EMU-96 also reads TIM2 after each TIM6 read, and TIM2 minus TIM6 stays the same. A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
 clock source, in kernel clocks, to the synced count and holds the result below the
 next event, so a read never shows a wrap or a match whose event has not run and CNT
 and SR agree; the events, their times and every register write keep the synced

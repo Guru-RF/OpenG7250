@@ -69,13 +69,32 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         // instruction count and the synced time at the sync point, so every timer and the DWT model start from the same
         // sync point; the core's time at a read is that time plus (instructions since) / MIPS. Without the hook (or
         // before its first call, or across a core clock change) the lowest (instructions - MIPS x synced) seen, as before.
-        private readonly object syncLock = new object();
-        private double syncIns, syncUs, syncMips, seenSyncedUs;
-        private bool syncValid, syncHookTried;
+        // One sync point per machine (2026-12-30, hds24 at e0851993 through the coordinator: tim6_test's TIM6 span again
+        // differed from TIM2's in one pair; each instance kept its own sync point and its own largest synced time seen, the
+        // latter moved only by that instance's reads, so after an idle wait two timers gave two core times). Every
+        // G7250Tim instance and G7250Dwt share one array per machine, found through the AppDomain (the models are compiled
+        // apart, so no type of theirs is common): {sync instructions, sync us, sync MIPS, unused, valid, hooked}; one
+        // SyncHook handler for the machine updates it; reads lock the array.
+        private double[] sp;
+        private double[] SyncPoint()
+        {
+            if(sp != null) return sp;
+            var dom = AppDomain.CurrentDomain;
+            lock(dom)
+            {
+                var tab = dom.GetData("G7250.SyncPoint") as System.Runtime.CompilerServices.ConditionalWeakTable<object, double[]>;
+                if(tab == null) { tab = new System.Runtime.CompilerServices.ConditionalWeakTable<object, double[]>(); dom.SetData("G7250.SyncPoint", tab); }
+                sp = tab.GetValue(machine, k => new double[6]);
+            }
+            return sp;
+        }
+        private bool syncHookTried;
         private void EnsureSyncHook()
         {
             if(syncHookTried) return;
             syncHookTried = true;
+            var s = SyncPoint();
+            lock(s) { if(s[5] != 0) return; s[5] = 1; }
             try
             {
                 object ts = machine.LocalTimeSource;
@@ -95,34 +114,41 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                     if(instrProp == null || mipsProp == null) return;
                     double ins = Convert.ToDouble(instrProp.GetValue(c)), mips = Convert.ToDouble(mipsProp.GetValue(c));
                     double t = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
-                    lock(syncLock)
+                    var s = SyncPoint();
+                    lock(s)
                     {
                         // never backwards (gate, 2026-12-30): the time the reads gave at this sync's instruction count,
                         // from the old sync point, if later than the synced time; the core time goes on from there
                         // until the synced time passes it
                         double p = -1;
-                        if(syncValid && mips == syncMips && ins >= syncIns) p = Math.Max(syncUs, seenSyncedUs) + (ins - syncIns) / mips;
-                        syncIns = ins; syncUs = Math.Max(t, p); syncMips = mips; syncValid = mips > 0;
+                        if(s[4] != 0 && mips == s[2] && ins >= s[0]) p = s[1] + (ins - s[0]) / mips;
+                        s[0] = ins; s[1] = Math.Max(t, p); s[2] = mips; s[4] = mips > 0 ? 1 : 0;
                     }
                     return;
                 }
             }
             catch(Exception) { }
         }
-        // the core's time in us from the last sync point, or -1 if not known. The sync point's time is the later of the
-        // hooked sync time and the time source's present time (2026-12-30, 7cb933ef's fault 19 through the coordinator: the
+        // the core's time in us from the last sync point, or -1 if not known. After an idle wait (2026-12-30, 7cb933ef's fault 19 through the coordinator: the
         // core ran 7 instructions after a sync, then waited for an interrupt with no instruction, and the time source went
         // 41 us on to the interrupt without a sync; the core time from the sync point was then below the synced time, every
         // read took the synced time, which stands still until the next sync, and CYCCNT and TIM6 read equal across the
-        // handler: DL1's 0-cycle span). The instructions since the sync point count from that later time; it overstates
-        // the time by the instructions run before the wait, until the next sync.
+        // handler: DL1's 0-cycle span). A read whose core time is behind the synced time moves the sync point to itself
+        // (its instruction count, the synced time); the instructions after it count from there.
         private double SyncCoreUs(double ins, double mips, double synced)
         {
-            lock(syncLock)
+            var s = SyncPoint();
+            lock(s)
             {
-                if(!syncValid || mips != syncMips || ins < syncIns) return -1;
-                if(synced > seenSyncedUs) seenSyncedUs = synced;
-                return Math.Max(syncUs, synced) + (ins - syncIns) / mips;
+                if(s[4] == 0 || mips != s[2] || ins < s[0]) return -1;
+                // behind the synced time (an idle wait: the time source went on with no instruction): the sync point
+                // moves to this read, so the instructions from here count from the synced time and none is counted
+                // twice (46fec538 added every instruction since the sync to the largest synced time seen, counting
+                // those run before the time source moved twice; the carry at the next sync kept it, and a masked
+                // 4 s erase read 59 us long on every timer, hds24's T-EMU-25)
+                double core = s[1] + (ins - s[0]) / mips;
+                if(synced > core) { s[0] = ins; s[1] = synced; core = synced; }
+                return core;
             }
         }
         private double NowUs()

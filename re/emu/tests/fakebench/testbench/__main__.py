@@ -654,6 +654,11 @@ def run_test(tid, ep):
         # flash.log entries end at a reset and at a pause; an erase clears ECC marks (also over a
         # power cycle); net.endpoint gives the whole endpoint; net.log keeps the order of the
         # sends; a masked erase: CYCCNT, TIM5 and TIM12 agree
+        # The erase's length within 20 us also guards the core time against a double count (2026-12-31, hds24 at
+        # e0851993: 46fec538 took the later of the sync time and the synced time seen and added every instruction since
+        # the sync, so the instructions run before the time source moved on within a quantum were counted twice, and the
+        # never-backwards carry at each sync kept the excess: the 4 s erase read 4000059 us on all three counters, which
+        # agree with each other; only the length shows it). docs/CLOCKS-model.md, the idle-wait paragraph.
         undo_push("flash.timing erase_us null", lambda: ctl.op("flash.timing", erase_us=None))
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -4565,6 +4570,10 @@ def run_test(tid, ep):
         # directions): net_test's Fu n waits in WFI for n TIM7 one-pulse interrupts about 150 us apart and reads CYCCNT
         # and TIM6 twice in each handler around a short loop. Strictly increasing: no pair of reads equal (CYCCNT or
         # TIM6). Never backwards: no handler's first CYCCNT read at or before the last handler's second read.
+        # One core time for every timer (2026-12-30, hds24 at e0851993: each instance kept its own sync point state,
+        # tim6_test's TIM6 span differed from TIM2's in one pair): the handler reads TIM2 right after each TIM6 read
+        # (the same kernel clock); TIM2 minus TIM6 stays within 32 ticks (0.5 us) of the first read's over all of them
+        # (a TIM6 read in the last 4096 ticks before its wrap left out: a read there may be held below the update).
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sk.bind((h["bind"], h["ports"][0] + 56))   # its own offset (+55 is T-EMU-95's)
@@ -4578,8 +4587,9 @@ def run_test(tid, ep):
                 sk.sendto(b"Fu" + bytes([n]), addr(c))
                 try:
                     d = sk.recv(2048)
-                    if d[:2] == b"Fu" and len(d) >= 38:
-                        return [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range(9)]
+                    if d[:2] == b"Fu" and len(d) >= 50:
+                        v = [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range(12)]
+                        return v[:9] + [x - (1 << 32) if x >= 1 << 31 else x for x in v[9:11]] + v[11:]
                 except socket.timeout:
                     pass
             return None
@@ -4600,7 +4610,12 @@ def run_test(tid, ep):
                       and all(r[8] == 0 for r in ok), "back %s" % [r[8] for r in ok]),
                 check("the spans plausible: CYCCNT under 2000 cycles and TIM6 under 2000 ticks around a 20-step loop",
                       len(ok) == 2 and all(r[4] < 2000 and r[6] < 2000 for r in ok), "max %s cycles, %s ticks"
-                      % ([r[4] for r in ok], [r[6] for r in ok]))]
+                      % ([r[4] for r in ok], [r[6] for r in ok])),
+                check("one core time for two timer instances: TIM2 minus TIM6 after each idle wake within 32 ticks of the "
+                      "first (60 or more reads used)", len(ok) == 2 and all(r[11] >= 60 and -32 <= r[9] and r[10] <= 32
+                                                                           for r in ok),
+                      "deviation min %s, max %s ticks, reads used %s" % ([r[9] for r in ok], [r[10] for r in ok],
+                                                                          [r[11] for r in ok]))]
         return out
     if tid == "T-EMU-89":
         # a real watchdog expiry under the hardware trace (2026-12-22, G7250_WDT_SNAPSHOT's extra expiry state):

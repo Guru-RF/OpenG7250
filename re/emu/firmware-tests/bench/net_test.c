@@ -225,14 +225,19 @@ static uint32_t flash_wait(void)
  * each; the handler reads CYCCNT and TIM6 (free-running at the timer kernel clock) twice around a short loop, and once
  * more at its end. On the chip both move between the two reads and never go back from one handler to the next; a
  * model whose core time stands still after an idle wait reads them equal, one that steps back at a sync reads less. */
-static volatile uint32_t fu_c0, fu_c1, fu_t0, fu_t1, fu_hit;
+/* Two timers, one core time (2026-12-30, hds24 at e0851993: each timer instance kept its own sync point state, and
+ * after an idle wait TIM6 and TIM2 gave two core times): the handler also reads TIM2 (free-running, 32 bit, the same
+ * kernel clock as TIM6) right after each TIM6 read; on the chip TIM2 minus TIM6 (low 16 bits) stays the same from
+ * read to read and handler to handler, within the few cycles between the two reads. */
+#define T2(o) REG(0x40000000u + (o))
+static volatile uint32_t fu_c0, fu_c1, fu_t0, fu_t1, fu_r0, fu_r1, fu_hit;
 void TIM7_IRQHandler(void)
 {
-    uint32_t c0 = CYCCNT, t0 = T6(0x24);
+    uint32_t c0 = CYCCNT, t0 = T6(0x24), r0 = T2(0x24);
     for(volatile int i = 0; i < 20; i++) {}
-    uint32_t c1 = CYCCNT, t1 = T6(0x24);
+    uint32_t c1 = CYCCNT, t1 = T6(0x24), r1 = T2(0x24);
     T7(0x10) = 0;
-    fu_c0 = c0; fu_c1 = c1; fu_t0 = t0; fu_t1 = t1; fu_hit = 1;
+    fu_c0 = c0; fu_c1 = c1; fu_t0 = t0; fu_t1 = t1; fu_r0 = r0; fu_r1 = r1; fu_hit = 1;
 }
 
 /* the first code of a start: a read of word 9 of sector 7 (a torn word of a power cut) */
@@ -412,12 +417,15 @@ static uint16_t command(uint8_t *d, uint16_t len)
         /* own test scaffolding (RM0468 basic timers TIM6 and TIM7, the DWT cycle counter) */
         uint32_t n = d[2] ? d[2] : 20u, i, zc = 0, zt = 0, dcmin = 0xFFFFFFFFu, dcmax = 0, dtmin = 0xFFFFFFFFu, dtmax = 0;
         uint32_t wakes = 0, back = 0, prev = 0;
+        uint32_t o0 = 0, nv = 0;
+        int32_t dvmin = 0x7FFFFFFF, dvmax = -0x7FFFFFFF;
         if(n > 50u) n = 50u;
         REG(0xE000EDFCu) |= 1u << 24;                       /* DEMCR TRCENA */
         REG(0xE0001FB0u) = 0xC5ACCE55u;                     /* DWT_LAR */
         REG(0xE0001000u) |= 1u;                             /* CYCCNTENA */
-        RCC_APB1LENR |= (1u << 4) | (1u << 5);              /* TIM6EN, TIM7EN */
+        RCC_APB1LENR |= 1u | (1u << 4) | (1u << 5);         /* TIM2EN, TIM6EN, TIM7EN */
         T6(0x00) = 0; T6(0x28) = 0; T6(0x2C) = 0xFFFFu; T6(0x14) = 1; T6(0x10) = 0; T6(0x00) = 1;
+        T2(0x00) = 0; T2(0x28) = 0; T2(0x2C) = 0xFFFFFFFFu; T2(0x14) = 1; T2(0x10) = 0; T2(0x00) = 1;
         nvic_enable(55);
         irq_on();
         for(i = 0; i < n; i++)
@@ -437,11 +445,25 @@ static uint16_t command(uint8_t *d, uint16_t len)
             if(dc > dcmax) dcmax = dc;
             if(dt < dtmin) dtmin = dt;
             if(dt > dtmax) dtmax = dt;
+            /* TIM2 minus TIM6 at both reads, against the first one; a TIM6 read in the last 4096 ticks before its
+             * wrap is left out (a read there may be held below the update event, docs/CLOCKS-model.md) */
+            uint32_t tt[2] = { fu_t0 & 0xFFFFu, fu_t1 & 0xFFFFu }, rr[2] = { fu_r0, fu_r1 };
+            for(uint32_t k = 0; k < 2u; k++)
+            {
+                if(tt[k] >= 0xF000u) continue;
+                uint32_t o = (rr[k] - tt[k]) & 0xFFFFu;
+                if(nv == 0) o0 = o;
+                int32_t dv = (int32_t)(int16_t)(uint16_t)(o - o0);
+                if(dv < dvmin) dvmin = dv;
+                if(dv > dvmax) dvmax = dv;
+                nv++;
+            }
         }
-        T7(0x0C) = 0; T7(0x00) = 0;
+        T7(0x0C) = 0; T7(0x00) = 0; T2(0x00) = 0;
         put_be(&d[2], i); put_be(&d[6], zc); put_be(&d[10], zt); put_be(&d[14], dcmin); put_be(&d[18], dcmax);
         put_be(&d[22], dtmin); put_be(&d[26], dtmax); put_be(&d[30], wakes); put_be(&d[34], back);
-        return 38;
+        put_be(&d[38], (uint32_t)dvmin); put_be(&d[42], (uint32_t)dvmax); put_be(&d[46], nv);
+        return 50;
     }
     if(d[1] == 'w' && len >= 11)
     {
