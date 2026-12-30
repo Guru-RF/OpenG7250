@@ -1582,8 +1582,11 @@ sensor, so a calibration set whose P-SEN-2 leaves a sensor out never turns its r
 "Sensor plausibility" judges in addition, for the sensors P-SEN-2 lists. `TX_STATE` carries one
 limit id with unkey reason 4: a failed reader unkeys with `LIMIT_SENSOR` (9), however many rows it
 makes unreadable at once (on ADC1: SWR, PA temperature, forward power, supply voltage, current and
-RF while not keyed, [HIS] HIS 85); a single row's value unknown for another reason unkeys with that
-row's own limit id. `LIMIT_STATUS` bit 16 + *n* is set for every row *n* tripped, `LIMIT_SENSOR`
+RF while not keyed, [HIS] HIS 85); a single sensor's value
+unknown for another reason unkeys with the limit id of one of the rows that sensor feeds, any of
+them (forward power feeds 2 `LIMIT_SWR`, 4 `LIMIT_FWD_POWER` and 10 `LIMIT_RF_NOT_KEYED`; the
+reference model takes the lowest), with `LIMIT_STATUS` bit 16 + *n* set for every row *n* it feeds
+(gate review 590 N1). `LIMIT_STATUS` bit 16 + *n* is set for every row *n* tripped, `LIMIT_SENSOR`
 included. A row whose input the hardware does not have is not judged, only where HIS-11 records
 the input as absent (the current row's "if any"); never as a build, a record field or a
 calibration set declares it, so that no build or set can turn a row off by declaring its input
