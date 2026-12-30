@@ -2,7 +2,7 @@
 runner, each row alone: T-EMU-90 (needs cpu.stall: the thread held while its EXTI edges are still counted, the echo
 back at release; TIM2's handler held; one arm, one stall over reset.wdt; for_us; refusals; the hw.trace stall events)
 and T-EMU-91 (no need: not offered, an arm not carried out); T-EMU-93 (2026-12-28: the duty form, net_test's EXTI15_10 held
-840 us of each 1000 us). Prints every check of both. m1_smoke step [2zz2]
+840 us of each 1000 us); T-EMU-94 (2026-12-30: adc.stall, net_test's Fv conversion held). Prints every check. m1_smoke step [2zz2]
 (Renode). Not covered on net_test (no 1027 socket; PB14 cannot be driven while its thread is held): on_hp with
 delay_us and release_on pb14_low with the FPGA counts."""
 import json
@@ -38,7 +38,7 @@ def run(td, tid):
 if not os.path.exists(os.path.join(E, ".private", "bench", "net_test.elf")):
     subprocess.run(["make", "-s", "-C", "firmware-tests/bench", "../../.private/bench/net_test.elf"], cwd=E, capture_output=True)
 with tempfile.TemporaryDirectory() as td:
-    for tid in ("T-EMU-90", "T-EMU-91", "T-EMU-93"):
+    for tid in ("T-EMU-90", "T-EMU-91", "T-EMU-93", "T-EMU-94"):
         st, checks = run(td, tid)
         print("%s %s" % (tid, st))
         for c in checks:

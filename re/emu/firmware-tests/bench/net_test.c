@@ -185,6 +185,9 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *             then high); m bit 1 set: WORD8B instead (T-EMU-78: cpu.fault on_write; T-EMU-79: ram.cut)
  *             -> the word's low, high before the write
  *   Fr        WORD8 -> low, high, its address, the number of starts, WORD8B low, high, its address
+ *   Fv c      one ADC1 conversion of channel c at 12 bit, software start, EOC polled for at most about 2 ms
+ *             (T-EMU-94: adc.stall); on no EOC, ADSTP and its end awaited -> 0 done or 1 no EOC, DR, ISR, ADSTART
+ *             before the stop (1 while held), ADSTART after it
  *   Fd r e    the FPGA bus (his/80): a 0x01 frame with rate index r (byte 18 bits 7:6; the other bytes 0), then DRDY on EXTI10 and
  *             the RX I/Q blocks of every e-th DRDY read (8 >> r samples each), three blocks (T-EMU-82: rx.signal; in its
  *             own list, as the main list checks that net_test never drives the FPGA bus)
@@ -357,6 +360,36 @@ static uint32_t get_be(const uint8_t *d) { return (uint32_t)d[0] << 24 | (uint32
 
 static uint16_t command(uint8_t *d, uint16_t len)
 {
+    if(d[1] == 'v' && len >= 3)
+    {
+        /* own test scaffolding (RM0468 ADC1, as adc_test.c): power-up once, one conversion, EOC polled */
+        RCC_AHB1ENR |= 1u << 5;
+        if(!(REG(0x40022008u) & 1u))
+        {
+            REG(0x40022008u) = 0;
+            REG(0x40022008u) = 1u << 28;
+            REG(0x40022000u) = 1u;
+            REG(0x40022008u) = (1u << 28) | 1u;
+            for(int n = 0; n < 200000 && !(REG(0x40022000u) & 1u); n++) {}
+        }
+        uint32_t c = d[2] & 0x1Fu;
+        REG(0x4002201Cu) |= 1u << c;
+        REG(0x4002200Cu) = 2u << 2;
+        REG(0x40022030u) = c << 6;
+        REG(0x40022000u) = 0x7FFu;
+        REG(0x40022008u) = (1u << 28) | 1u | (1u << 2);
+        uint32_t done = 0;
+        for(int n = 0; n < 40000; n++) if(REG(0x40022000u) & (1u << 2)) { done = 1; break; }
+        uint32_t isr = REG(0x40022000u), st0 = (REG(0x40022008u) >> 2) & 1u, dr = REG(0x40022040u);
+        if(!done)
+        {
+            REG(0x40022008u) = (1u << 28) | 1u | (1u << 4);
+            for(int n = 0; n < 40000 && (REG(0x40022008u) & (1u << 2)); n++) {}
+        }
+        put_be(&d[2], done ? 0u : 1u); put_be(&d[6], dr); put_be(&d[10], isr); put_be(&d[14], st0);
+        put_be(&d[18], (REG(0x40022008u) >> 2) & 1u);
+        return 22;
+    }
     if(d[1] == 'w' && len >= 11)
     {
         uint32_t w = (d[2] & 2u) ? WORD8B : WORD8;

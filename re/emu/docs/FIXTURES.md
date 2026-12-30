@@ -779,6 +779,9 @@ Table A3-2's bound with the fault named, the next key refused, recovery only aft
 - Limits: only the main sensor converter; the second converter and the internal channels are not held. An MCU reset
   ends a hold (end_by reset) and drops the arm unless keep_over_reset; a power-on drops both. A hw.trace event `{kind: "adc_stall", channel, rank,
   sticky}` marks the hold while hw.trace runs.
+  Runner self-check T-EMU-94 (tests/baseline/cpu_stall_check.py, m1_smoke [2zz2]): net_test's conversion held until
+  the image's stop, once and sticky, keyed off while RF is off, clear, dropped at reset.wdt, refusals; keyed while RF
+  is on is not covered there (net_test has no RF).
 
 ## `sensor.raw`
 

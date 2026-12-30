@@ -934,6 +934,22 @@
     "reset.wdt"
    ],
    "timeout_s": 1200
+  },
+  {
+   "id": "T-EMU-94",
+   "title": "adc.stall: net_test's Fv conversion held (no EOC) until the image's stop, once and sticky, keyed off while RF is off, clear, dropped at reset.wdt, kept over it with keep_over_reset; refusals",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "adc.stall",
+    "hw.trace",
+    "power.cycle",
+    "reset.wdt"
+   ],
+   "timeout_s": 600
   }
  ]
 }

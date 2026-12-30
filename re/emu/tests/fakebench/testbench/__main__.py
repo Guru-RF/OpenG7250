@@ -4393,6 +4393,94 @@ def run_test(tid, ep):
         st = [e.get("result") for e in evs if e.get("kind") == "stall"]
         out.append(check("hw.trace: the duty events (duty_start, duty_end, fired)", "duty_start" in st and "duty_end" in st and "fired" in st, str(st)))
         return out
+    if tid == "T-EMU-94":
+        # adc.stall (2026-12-30, gate through the coordinator): net_test's Fv c makes one ADC1 conversion of channel c,
+        # polling EOC for about 2 ms, and on no EOC stops the converter (ADSTP). A conversion with no arm ends; an arm
+        # (once) holds the next one (no EOC, ADSTART 1 while held) and the image's stop ends it (end_by stop); the next
+        # one ends again; a sticky arm holds two in a row; keyed holds nothing while RF is off; a clear while held lets
+        # the conversion complete; reset.wdt drops an arm; refusals; the hw.trace event
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 54))   # its own offset (+53 is T-EMU-93's)
+        sk.settimeout(1.0)
+        pc0 = ctl.op("power.cycle")
+        d0, _ = echo(ep, 0, c, b"adcstall-before", wait=60.0)
+
+        def fv(ch=2, wait=60.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(b"Fv" + bytes([ch]), addr(c))
+                try:
+                    d = sk.recv(2048)
+                    if d[:2] == b"Fv" and len(d) >= 22:
+                        return [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range(5)]
+                except socket.timeout:
+                    pass
+            return None
+
+        def rec():
+            return ctl.op("adc.stall", read=True).get("value") or {}
+
+        out = []
+        r1 = ctl.op("hw.trace", action="start")
+        f = (r1.get("value") or {}).get("file")
+        v0 = fv()
+        out.append(check("power.cycle first; Fv with no arm: the conversion ends (EOC), ADSTART 0 after", pc0.get("ok") and d0 == b"adcstall-before"
+                         and v0 is not None and v0[0] == 0 and v0[4] == 0, "%r %r" % (d0, v0)))
+        a1 = ctl.op("adc.stall", signal="forward")
+        v1 = fv()
+        r1v = rec()
+        out += [check("adc.stall {signal: forward}: armed", a1.get("ok") and (a1.get("value") or {}).get("state") == "armed", str(a1)[:300]),
+                check("the next forward conversion is held: no EOC, ADSTART 1 while held, 0 after the image's stop", v1 is not None and v1[0] == 1
+                      and (v1[2] & 4) == 0 and v1[3] == 1 and v1[4] == 0, repr(v1)),
+                check("read: state ended, end_by stop, holds 1, held_signal forward", r1v.get("state") == "ended" and r1v.get("end_by") == "stop"
+                      and r1v.get("holds") == 1 and r1v.get("held_signal") == "forward", json.dumps(r1v)[:400])]
+        v2 = fv()
+        v2r = fv(3)
+        out.append(check("once: the next forward conversion ends again, and a reverse one too", v2 is not None and v2[0] == 0
+                         and v2r is not None and v2r[0] == 0, "%r %r" % (v2, v2r)))
+        a3 = ctl.op("adc.stall", signal="any", sticky=True)
+        v3a, v3b = fv(), fv(3)
+        r3 = rec()
+        cl = ctl.op("adc.stall", clear=True)
+        v3c = fv()
+        out += [check("sticky, any signal: two conversions in a row held (forward, then reverse)", a3.get("ok") and v3a is not None and v3a[0] == 1
+                      and v3b is not None and v3b[0] == 1 and r3.get("holds") == 2, "%r %r %s" % (v3a, v3b, json.dumps(r3)[:300])),
+                check("{clear: true}: cleared (state_before armed), the next conversion ends", cl.get("ok") and (cl.get("value") or {}).get("cleared")
+                      and v3c is not None and v3c[0] == 0, "%s %r" % (str(cl)[:200], v3c))]
+        a4 = ctl.op("adc.stall", keyed=True)
+        v4 = fv()
+        r4 = rec()
+        ctl.op("adc.stall", clear=True)
+        out.append(check("keyed: with RF off the conversion ends, the arm stays (state armed, holds 0)", a4.get("ok") and v4 is not None
+                         and v4[0] == 0 and r4.get("state") == "armed" and r4.get("holds") == 0, "%r %s" % (v4, json.dumps(r4)[:300])))
+        a5 = ctl.op("adc.stall", sticky=True, in_us=0)
+        w = ctl.op("reset.wdt")
+        d5, _ = echo(ep, 0, c, b"adcstall-reset", wait=60.0)
+        r5 = rec()
+        v5 = fv()
+        out.append(check("reset.wdt drops an arm: state none after the reset, the next conversion ends", a5.get("ok") and w.get("ok")
+                         and d5 == b"adcstall-reset" and r5.get("state") == "none" and v5 is not None and v5[0] == 0,
+                         "%s %r %s %r" % (str(a5)[:120], d5, json.dumps(r5)[:200], v5)))
+        a6 = ctl.op("adc.stall", signal="forward", keep_over_reset=True)
+        w6 = ctl.op("reset.wdt")
+        d6, _ = echo(ep, 0, c, b"adcstall-keep", wait=60.0)
+        v6 = fv()
+        r6 = rec()
+        ctl.op("adc.stall", clear=True)
+        out.append(check("keep_over_reset: the arm stays over reset.wdt and the next boot's first forward conversion is held",
+                         a6.get("ok") and (a6.get("value") or {}).get("keep_over_reset") is True and w6.get("ok") and d6 == b"adcstall-keep"
+                         and v6 is not None and v6[0] == 1 and r6.get("holds") == 1 and r6.get("end_by") == "stop",
+                         "%r %r %s" % (d6, v6, json.dumps(r6)[:300])))
+        bad = [ctl.op("adc.stall", signal="drive"), ctl.op("adc.stall", keyed=1), ctl.op("adc.stall", keep_over_reset="yes"), ctl.op("adc.stall", at_us=5, in_us=5),
+               ctl.op("adc.stall", at_us=-1), ctl.op("adc.stall", within_us=10), ctl.op("adc.stall", read=True, signal="any")]
+        out.append(check("refused: an unknown signal, keyed not boolean, keep_over_reset not boolean, at_us and in_us, a negative time, an unknown argument, "
+                         "read not alone", all(b.get("ok") is False for b in bad), str(bad)[:700]))
+        ctl.op("hw.trace", action="stop")
+        evs = [json.loads(l) for l in open(f)] if f and os.path.isfile(f) else []
+        n = sum(1 for e in evs if e.get("kind") == "adc_stall")
+        out.append(check("hw.trace: an adc_stall event for each hold (4)", n == 4, "adc_stall events %d" % n))
+        return out
     if tid == "T-EMU-89":
         # a real watchdog expiry under the hardware trace (2026-12-22, G7250_WDT_SNAPSHOT's extra expiry state):
         # net_test starts the watchdog (FW, 0.5 s, not fed) and it runs out; the trace has the reset with cause wdt.
