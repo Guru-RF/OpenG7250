@@ -146,6 +146,14 @@ unsafe fn drdy_entry(permit: &g7250_safety::fpga_gate::BusPermit) {
         if bus.drdy_pending() {
             bus.drdy_clear_pending();
             crate::wakes::drdy_shed();
+            // The shed block counted lost now (rx_lost, byte 30 bit [0]), once: the watch's grid
+            // moves on with it, so the next service does not count it again (ddc::DrdyWatch::shed).
+            let blocks = WATCH.shed();
+            if blocks != 0 {
+                // SAFETY: the DRDY handler is the ring's only producer and does not nest with
+                // itself; push_lost touches the producer's side only (the head's gap queue).
+                unsafe { RING.push_lost(blocks.saturating_mul(n as u32)) };
+            }
         }
         return;
     }

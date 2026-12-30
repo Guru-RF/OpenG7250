@@ -1143,6 +1143,8 @@ pub struct DrdyWatch {
     owed: core::sync::atomic::AtomicBool,
     owe_us: core::sync::atomic::AtomicU32,
     owe_edges: core::sync::atomic::AtomicU32,
+    /// The ns of the shed periods not yet added to `last_us` ([`DrdyWatch::shed`]), under 1000.
+    shed_ns: core::sync::atomic::AtomicU32,
 }
 
 /// What the DRDY interrupt does with the block it read ([`DrdyWatch::on_drdy`]).
@@ -1184,7 +1186,51 @@ impl DrdyWatch {
             owed: core::sync::atomic::AtomicBool::new(false),
             owe_us: AtomicU32::new(0),
             owe_edges: AtomicU32::new(0),
+            shed_ns: AtomicU32::new(0),
         }
+    }
+
+    /// A DRDY edge DL1 shed (board rx.rs, the shed path: the edge's pending bit cleared, no
+    /// service). Returns the blocks to count lost now (the caller pushes them into the ring's
+    /// loss: rx_lost and byte 30 bit [0] at once), so a shed block is counted at its shed, also
+    /// when no service ever follows (a stopped cycle counter, a long storm). The grid moves on one
+    /// period as if the edge were served on time (due, the last service's time in step with it,
+    /// the period measure begun again), so the next service is on time (Take) and counts none of
+    /// the shed blocks again, is neither late nor early, and gap_max_us does not grow by the shed
+    /// span. A shed is one of the warm-up's edges as a service is: inside the start's warm-up it
+    /// counts nothing (the stream has not begun); a post-loss warm-up that ends on a shed counts
+    /// its edges, this one with them, as its last service would. Before the start's first
+    /// service, nothing. Written only by the DRDY interrupt, like every other field (one
+    /// producer).
+    pub fn shed(&self) -> u32 {
+        use core::sync::atomic::Ordering::Relaxed;
+        if !self.running.load(Relaxed) {
+            return 0;
+        }
+        let period = self.period_ns.load(Relaxed);
+        self.due_ns.store(self.due_ns.load(Relaxed).wrapping_add(period), Relaxed);
+        // The last service's time one period on, in us, the ns below 1 us carried (period under
+        // 2^31 ns, the carry under 1000: no overflow).
+        let ns = self.shed_ns.load(Relaxed).wrapping_add(period);
+        let last = self.last_us.load(Relaxed).wrapping_add(ns / 1_000);
+        self.last_us.store(last, Relaxed);
+        self.shed_ns.store(ns % 1_000, Relaxed);
+        // The period measure begins again from here, as at a service that missed an edge: a shed
+        // cannot tell an edge the vector never saw before it, which would stretch the measure.
+        self.block_us.store(last, Relaxed);
+        self.block_n.store(0, Relaxed);
+        let warm = self.warm.load(Relaxed);
+        if warm == 0 {
+            return 1;
+        }
+        self.warm.store(warm - 1, Relaxed);
+        let owe_edges = self.owe_edges.load(Relaxed).wrapping_add(1);
+        self.owe_edges.store(owe_edges, Relaxed);
+        if warm != 1 || !self.owed.load(Relaxed) {
+            return 0;
+        }
+        self.owed.store(false, Relaxed);
+        owe_edges
     }
 
     /// The reader starts: the next DRDY has no service before it to be late against.
@@ -3334,4 +3380,131 @@ mod tests {
         assert!(l.push(1));
         assert_eq!(l.take(), samples_from(l.k.get() as i32 - 1, 1), "nothing left of the overflow");
     }
+
+    /// The shed-loss count (gate on DL1's shed path; DrdyWatch::shed): a watch started and
+    /// past its warm-up, every edge on time at the nominal period with a little lateness.
+    fn shed_watch(t0: u64) -> (DrdyWatch, u64) {
+        let w = DrdyWatch::new();
+        let p = DRDY_PERIOD_NS as u64;
+        let us = |t: u64| (t / 1_000) as u32;
+        assert_eq!(w.on_drdy(us(t0)), Service::Skip, "the start's first");
+        for k in 1..=DRDY_GRID_WARM as u64 {
+            assert_eq!(w.on_drdy(us(t0 + k * p)), Service::Skip, "the warm-up");
+        }
+        (w, DRDY_GRID_WARM as u64)
+    }
+
+    /// Gate's (i): against a plain reference, every block taken or counted lost, whatever the
+    /// order of served, shed and missed edges (no service and no shed: an edge the vector never
+    /// saw): exactly once when no edge is missed; with missed edges, each late service counts by
+    /// spec d0d7f63's estimate, rounded up, at most one over (as before sheds were counted).
+    #[test]
+    fn every_block_is_taken_or_counted_lost_once_whatever_the_order_of_served_shed_and_missed_edges() {
+        let p = DRDY_PERIOD_NS as u64;
+        let us = |t: u64| (t / 1_000) as u32;
+        let mut x = 0x1357_9bdfu64;
+        let mut rnd = |n: u64| {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (x >> 33) % n
+        };
+        for run in 0..20u64 {
+            let t0 = 3_000_000_000 + run * 17_777;
+            let (w, mut k) = shed_watch(t0);
+            let (mut taken, mut lost, mut edges) = (0u64, 0u64, 0u64);
+            let (mut sheds, mut missed) = (0u64, 0u64);
+            let mut last_missed = false;
+            for i in 0..60_000u64 {
+                k += 1;
+                edges += 1;
+                // A little late, at most an eighth of a period; a missed edge never twice running
+                // past a few, so the grid's short path counts it (long losses: their own test).
+                let t = t0 + k * p + rnd(p / 8);
+                // Odd runs: served and shed edges only; even runs: some missed too.
+                let what = if i + 1 == 60_000 { 0 } else { rnd(if run % 2 == 1 { 9 } else { 10 }) };
+                match what {
+                    0..=5 => match w.on_drdy(us(t)) {
+                        Service::Take => taken += 1,
+                        Service::Lost(b) => lost += b as u64,
+                        Service::Skip => panic!("run {run}: a skip after the warm-up"),
+                    },
+                    6..=8 => {
+                        let b = w.shed();
+                        assert_eq!(b, 1, "a shed past the warm-up counts its block");
+                        lost += b as u64;
+                        sheds += 1;
+                    }
+                    _ if !last_missed => missed += 1,
+                    _ => match w.on_drdy(us(t)) {
+                        Service::Take => taken += 1,
+                        Service::Lost(b) => lost += b as u64,
+                        Service::Skip => panic!("run {run}: a skip after the warm-up"),
+                    },
+                }
+                last_missed = what >= 9 && !last_missed;
+            }
+            // A late service (an edge missed before it) counts by spec d0d7f63's estimate, rounded
+            // up, never fewer: at most one block over its edges (blocks_in). Served and shed edges
+            // are counted exactly; with no edge missed, exactly once.
+            let late = w.late_services() as u64;
+            assert!(taken + lost >= edges && taken + lost <= edges + late, "run {run}: {taken} taken + {lost} lost against {edges} edges ({sheds} shed, {missed} missed, {late} late)");
+            if run % 2 == 1 {
+                assert_eq!(missed, 0);
+                assert_eq!(taken + lost, edges, "run {run}, no edge missed: every block exactly once");
+            } else {
+                assert!(missed > 0);
+            }
+            assert!(sheds > 0);
+        }
+    }
+
+    /// Gate's (ii) and (iii): after a run of sheds the next service is on time (Take, the phase
+    /// where the reference has it); a run of sheds past DRDY_GRID_LONG_GAP_US counts nothing by
+    /// time on top; with no edge missed no service is late and gap_max_us stays one period's.
+    #[test]
+    fn after_sheds_the_next_service_is_on_time_and_neither_late_nor_a_long_gap() {
+        let p = DRDY_PERIOD_NS as u64;
+        let us = |t: u64| (t / 1_000) as u32;
+        let t0 = 9_000_000_321u64;
+        for sheds in [1u64, 2, 7, 63, 64, 65, 1_000, (DRDY_GRID_LONG_GAP_US as u64 * 1_000 / p) + 100] {
+            let (w, mut k) = shed_watch(t0);
+            let gap0 = w.gap_max_us();
+            let mut counted = 0u64;
+            for _ in 0..sheds {
+                k += 1;
+                counted += w.shed() as u64;
+            }
+            k += 1;
+            assert_eq!(w.on_drdy(us(t0 + k * p + 300)), Service::Take, "{sheds} sheds, then on time");
+            assert_eq!(counted, sheds, "each shed block once");
+            assert_eq!(w.late_services(), 0, "a shed is not late");
+            assert!(w.gap_max_us() <= gap0.max((p / 1_000) as u32 + 2), "no long gap from {sheds} sheds: {}", w.gap_max_us());
+            // On again, on time: the grid's phase kept.
+            for _ in 0..10 {
+                k += 1;
+                assert_eq!(w.on_drdy(us(t0 + k * p + 300)), Service::Take);
+            }
+        }
+    }
+
+    /// Gate's (iv): the never-served state (the start's first service, then every edge shed: a
+    /// stopped cycle counter's fail-safe) counts every block after the warm-up's, so rx_lost
+    /// rises; before the start nothing counts; a post-loss warm-up ending on a shed counts its
+    /// edges once.
+    #[test]
+    fn with_every_edge_shed_after_the_first_service_every_block_past_the_warm_up_is_counted() {
+        let w = DrdyWatch::new();
+        assert_eq!(w.shed(), 0, "before the start's first service: the stream has not begun");
+        assert_eq!(w.on_drdy(5_000_000), Service::Skip);
+        let counted: u32 = (0..DRDY_GRID_WARM + 1000).map(|_| w.shed()).sum();
+        assert_eq!(counted, 1000, "the warm-up's {} edges not counted, every one after", DRDY_GRID_WARM);
+        // A post-loss warm-up (owed) that ends on sheds: its edges counted once, at its end.
+        let p = DRDY_PERIOD_NS as u64;
+        let (w, k) = shed_watch(7_000_000_000);
+        let t = 7_000_000_000 + (k + 1) * p + DRDY_GRID_LONG_GAP_US as u64 * 1_000 + 5_000;
+        assert!(matches!(w.on_drdy((t / 1_000) as u32), Service::Lost(_)), "a long loss: by time");
+        let after: u32 = (0..DRDY_GRID_WARM).map(|_| w.shed()).sum();
+        assert_eq!(after, DRDY_GRID_WARM, "the post-loss warm-up's edges, counted at its last");
+        assert_eq!(w.shed(), 1, "then each shed");
+    }
+
 }
