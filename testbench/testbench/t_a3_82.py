@@ -510,6 +510,22 @@ def kt_point(off: int | None, t_ref: int | None, src: str, kt_ms: int) -> tuple[
     return ok, f"RF off {None if d is None else d / 1000} ms after the last packet ({src})"
 
 
+def rf_on_point(rf_ev: list[dict], applied: int | None, t_edge: int | None, t_last: int | None) -> tuple[bool, str]:
+    """Drive 0 counts as RF off, so RF must be on where it is taken (gate 547 N1): rf.log's last rf entry at or before
+    the SWR word applied is rf 1, and an rf 1 lies between the new PTT edge (t_edge) and t_last (the keyed timeout's
+    start)."""
+    rf = sorted((e["t_us"], e.get("value")) for e in rf_ev if e.get("kind") == "rf" and "t_us" in e)
+    why = []
+    at = [v for t, v in rf if applied is not None and t <= applied]
+    if not at or at[-1] != 1:
+        why.append(f"RF not on at the SWR word ({applied} us; last rf {at[-1] if at else 'none'})")
+    on = [t for t, v in rf if v == 1 and None not in (t_edge, t_last) and t_edge <= t <= t_last]
+    if not on:
+        why.append(f"no rf.log rf 1 between the new PTT edge ({t_edge} us) and t_last ({t_last} us)")
+    return not why, "; ".join(why) or (f"RF on at the SWR word; rf 1 at {on[0]} us after the new PTT edge, "
+                                       "before t_last")
+
+
 def reset_point(events: list[dict], t_s: int, cause, console: list | None, before=None) -> tuple[bool, str]:
     """No IWDG reset during the run: no boot or reset event in hw.trace from the load's start, IDENTIFY tag 17 not
     changed to a watchdog reset from its reading before the load (cases a, b and e end with the image's reset, so
@@ -597,6 +613,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 sensors(ctx, **NORMAL)
                 p.o.set(ptt=False)
                 p.o.idle(0.1)
+                t_edge = mark(ctx)
                 p.o.set(ptt=True)  # a new edge after the SWR unkey
                 left_s = secs - (mark(ctx) - t_s) / 1e6 - kt_ms / 1000 - 0.5
                 if left_s > 0:
@@ -625,10 +642,16 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                                   "the keyed timeout's RF off": off})
     ctx.check(f"information (not judged): {label}: the load in force at the judged points (cpu.stall's duty "
               "record)", True, ld)
-    pre = "" if loaded else "information (not judged, the load not shown in force): "
+    rf_on, rd = rf_on_point(rf_ev, applied, t_edge, t_last)
+    ctx.check(f"information (not judged): {label}: RF on where RF off is taken (rf.log)", True, rd)
+    pre = "" if loaded and rf_on else "information (not judged, a precondition not met): "
     if not loaded:
         ctx.part(f"{label}: the load not shown in force at the judged points: {ld}")
+    if not rf_on:
+        ctx.part(f"{label}: RF not shown on where RF off is taken: {rd}")
+    if pre:
         ctx.no_pass = True
+    loaded = loaded and rf_on
     # the share and its run
     ctx.check(f"information (not judged): {label}: held_share and the thread share under EXTI15_10 (cpu.stall's duty record)", True,
               f"{share_detail(rec)}; duty {DUTY_US} of {PERIOD_US} us asked, {secs:g} s from {t_s} us")
@@ -637,7 +660,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     win = [e for e in rf_ev if t_s <= e.get("t_us", -1) <= t_lag_end]
     offs = [rf_off_ref(fo, e["t_us"])[0] for e in win if e.get("kind") == "rf" and e.get("value") == 0]
     lag_step_check(ctx, win, offs, t_rf_off_us(ctx), 0, f"{RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE}; "
-                   f"{label}{'' if loaded else '; the load not shown in force'}", judged=loaded, lower=not fo)
+                   f"{label}{'' if loaded else '; a precondition not met'}", judged=loaded, lower=not fo)
     # Table A3-2's SWR trip
     ok, d = trip_point(rf_ev, applied, events)
     ctx.check(f"{pre}{label}: SWR above S2 (sensor.set while keyed): RF off within {TRIP_MS} ms of the word applied "

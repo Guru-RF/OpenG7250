@@ -358,6 +358,18 @@ class DutyPoints(unittest.TestCase):
         self.assertIn("PB14", d)
         self.assertEqual(S.first_rf_off([{"kind": "rf", "t_us": 500, "value": 0}], 1_000, dw), (4_000, "the drive word 0 (hw.trace)"))
 
+    def test_rf_on(self):
+        """Gate 547 N1: RF on at the SWR word and an rf 1 between the new edge and t_last."""
+        ev = [{"kind": "rf", "t_us": 100, "value": 1}, {"kind": "rf", "t_us": 1_005, "value": 0},
+              {"kind": "rf", "t_us": 2_100, "value": 1}]
+        self.assertTrue(S.rf_on_point(ev, 1_000, 2_000, 3_000)[0])
+        self.assertFalse(S.rf_on_point(ev[1:], 1_000, 2_000, 3_000)[0], "no rf before the word")
+        self.assertFalse(S.rf_on_point(ev[:2], 1_000, 2_000, 3_000)[0], "no rf 1 after the new edge")
+        self.assertFalse(S.rf_on_point(ev, 1_000, 2_000, 2_050)[0], "rf 1 after t_last")
+        self.assertFalse(S.rf_on_point(ev, None, 2_000, 3_000)[0])
+        off = [{"kind": "rf", "t_us": 100, "value": 0}] + ev[2:]
+        self.assertIn("RF not on at the SWR word", S.rf_on_point(off, 1_000, 2_000, 3_000)[1])
+
     def duty(self, **kw):
         d = {"state": "ended", "holds": 13_500, "periods": 13_501, "held_share": 0.8101, "start_t_us": 1_000,
              "end_t_us": 16_000_000, "end_by": "for"}
