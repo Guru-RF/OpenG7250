@@ -217,8 +217,8 @@ def swr_row_active(s2, sv, tlm_swr, fwd_mw: int) -> tuple[str, str]:
     keyed (the caller's). Gate 574 F1 (spec 32b32083: a failed reader with bit 4 = 1 gives SENSOR_IMPLAUSIBLE within
     10 ms and unkeys): read keyed with tb's set in force, only (1) and a forward word sent at or under P_min are the
     bench's ('part'); (2), and (3) with both valid and the forward sent above P_min, are the image failing open
-    ('fail', unless the caller finds SENSOR_IMPLAUSIBLE entered and unkeyed: swr_outcome). ('active' | 'part' | 'fail',
-    detail)."""
+    ('fail', unless the caller finds SENSOR_IMPLAUSIBLE entered and unkeyed: swr_outcome). Gate 579 F1 (spec
+    604f2bc3): (2) is tested first, a fail whatever (1) or the forward word. ('active' | 'part' | 'fail', detail)."""
     part, fail = [], []
     if not s2:
         part.append(f"(1) no P-PWR-2 SWR row in force (LIMIT_SWR {s2})")
@@ -231,7 +231,10 @@ def swr_row_active(s2, sv, tlm_swr, fwd_mw: int) -> tuple[str, str]:
         fail.append(f"(3) TLM_SWR {tlm_swr} with both valid and the forward sent above P_min: the image did not "
                     "evaluate SWR")
     detail = f"LIMIT_SWR {s2}, SENSOR_VALID {None if sv is None else hex(sv)}, TLM_SWR {tlm_swr}, forward {fwd_mw} mW"
-    verdict = "part" if part else "fail" if fail else "active"
+    # gate 579 F1 (spec 604f2bc3: a row whose input cannot be read acts as tripped, whatever S2 or the forward word):
+    # (2) first, a power invalid a fail whatever else holds; (3)'s TLM_SWR as before, a fail only without a part
+    invalid = sv is None or not (sv & 1 and sv >> 1 & 1)
+    verdict = "fail" if invalid else "part" if part else "fail" if fail else "active"
     return verdict, ("; ".join(part + fail) + "; " if part or fail else "") + detail
 
 

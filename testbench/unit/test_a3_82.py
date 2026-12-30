@@ -461,6 +461,16 @@ class DutyPoints(unittest.TestCase):
             self.assertEqual(v, want, (args, d))
             self.assertIn(why, d)
 
+    def test_swr_invalid_reading_fails_before_any_part(self):
+        """Gate 579 F1 (spec 604f2bc3): a power invalid is 'fail' whatever S2 or the forward word: LIMIT_SWR 0 with
+        SENSOR_VALID 0b01, a low forward word with SENSOR_VALID 0b10, both, and SENSOR_VALID not read."""
+        from testbench.t_m3_caps import swr_row_active
+        for args in ((0, 0b01, 1000, 10_000), (3000, 0b10, 1000, 1_000), (None, 0b00, 0, 500), (0, None, 0, 10_000)):
+            v, d = swr_row_active(*args)
+            self.assertEqual(v, "fail", (args, d))
+            self.assertIn("(2)", d)
+        self.assertEqual(swr_row_active(0, 0b11, 0, 10_000)[0], "part", "(3)'s TLM_SWR as before: a part beside (1)")
+
     def outcome(self, pre, t2=0):
         from testbench.t_m3_caps import swr_outcome
         c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
