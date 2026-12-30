@@ -10,18 +10,40 @@ still holding, the fault again after the start; (d) no fixture, under T-A3-81's 
 flood, sheds included (cpu.stall's duty form at T-A3-82 (f)'s floor): the fault never raised. How the stop is found
 is the firmware's (A3.10, informative): the row judges the effect.
 
-Blocked until emu's fixture exists (openg7250, 30 Dec: emu's stale CYCCNT stops the time base in effect today, but no
-fixture places it). The fixture's name and form are provisional here (TIMEBASE): renamed at emu's push.
+The fixture (emu b700013d, after its read fix ae681de6; FIXTURES.md): cpu.timebase {action: stop, at_us or in_us,
+keep_over_reset (default false)}: from that emulated time CYCCNT holds its count and DWT_CTRL's CYCCNTENA reads 0
+whatever the image writes, in effect at the image's first DWT access at or after the time; keep_over_reset true keeps
+the stop over an MCU reset (RESTART, software, watchdog), a power-on always drops it; answer {armed: true, at_us,
+keep_over_reset}. {action: clear}: {cleared, state_before}. {action: read}: {state, at_us, keep_over_reset,
+stopped_at_us, cyccnt, cyccntena_written}. Only CYCCNT stops; timers and SysTick run on. Offered only on the
+read-fixed model (endpoint emulator.core_time_reads true): the row is blocked without it.
 MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
+
+import re
 
 from .core import Blocked, Ctx, Skip, test
 from .p2 import ARM_MAGIC, PORT_DDC, PORT_DDC0, TX_ARM, TX_ARM_STATE, Host, need_token, value
 
-TIMEBASE = "cpu.timebase"  # provisional: {action: stop, in_us} stops the time base, {action: clear} lets it run
+TIMEBASE = "cpu.timebase"  # emu b700013d: {action: stop, in_us, keep_over_reset}, {action: clear}, {action: read}
 INTERNAL_ERROR, FAULT_CLASS_2 = 19, 2
 LOG_WORD = "dl1-cycle-counter"  # A3.10's log entry
-CONSOLE_WORD = "cycle counter"  # the one console line (fw-m4's 'dl1: cycle counter stopped')
+# the one console line (gate 556 F1): from fw 357e1353 the stop goes through the fault's own paths, whose console line
+# is 'app: FAULT code <code> (class <class>) entered' (the format as fw-m4's fault line, relayed by openg7250; the
+# product side does not read the firmware), counted exactly once in the window; fw-m4's earlier
+# 'dl1: cycle counter stopped' is dropped there
+FAULT_LINE = "app: FAULT code {code} (class {cls}) entered"
+
+
+def fault_line_re(code: int, cls: int):
+    """FAULT_LINE for code and class, matched whole within a console line (code 19 is not code 190)."""
+    return re.compile(r"(?<![A-Za-z0-9_])" + re.escape(FAULT_LINE.format(code=code, cls=cls)) + r"(?![A-Za-z0-9_])")
+
+
+# (d) needs emu's core-time read fix (gate 556 N1): on emu's model before it CYCCNT reads true only at a block's end,
+# so DL1 sees zero spans with nothing stopped and rightly raises the fault there. The read-fixed model says so in
+# endpoint.json: emulator.core_time_reads true (absent on the stale model and where a run sets G7250_TIM_SYNCED_CNT=1),
+# read before the row starts (as emulator.build_pwr2); else (d) is a part named 'stale core-time reads'
 HOLD_S = 10.0  # no reset for at least 10 s after the fault (the IWDG's 2.177 s worst case several times over)
 SETTLE_S = 0.1  # after the stop: the first sample-ready entry finds it, the state read after this
 UNKEY_FAULT, DROP_FAULT = 5, 6  # TX_STATE unkey reason 5, TX_ARM_STATE drop reason 6 FAULT (A3.5 "Effect")
@@ -36,14 +58,16 @@ def d(s0: dict | None, s1: dict | None, k: str):
 def fault_point(regs: dict, log: list[str], console: list[str], s0, s1) -> list[tuple[str, bool, str]]:
     """The fault state at the first entry after the stop: FAULT_CODE 19, FAULT_CLASS 2, the log entry, exactly one
     console line, fault_19 + 1."""
-    lines = [x for x in console if CONSOLE_WORD in x]
+    pat = fault_line_re(INTERNAL_ERROR, FAULT_CLASS_2)
+    lines = [x for x in console if pat.search(x)]
     logs = [x for x in log if LOG_WORD in x]
     return [
         ("the fault state with INTERNAL_ERROR (FAULT_CODE 19, FAULT_CLASS 2)",
          regs.get("code") == INTERNAL_ERROR and regs.get("class") == FAULT_CLASS_2 and bool(regs.get("safety")),
          f"SAFETY_STATE {regs.get('safety')}, FAULT_CODE {regs.get('code')}, FAULT_CLASS {regs.get('class')}"),
         (f"the log entry {LOG_WORD}", bool(logs), f"{logs[:2] or 'none'}"),
-        ("one line on the debug console (USART1)", len(lines) == 1, f"{len(lines)}: {lines[:2]}"),
+        (f"one line on the debug console (USART1): '{FAULT_LINE.format(code=INTERNAL_ERROR, cls=FAULT_CLASS_2)}' "
+         "exactly once", len(lines) == 1, f"{len(lines)}: {lines[:2]}"),
         ("fault_19 raised by 1 (GET_STATS)", d(s0, s1, "fault_19") == 1, f"fault_19 +{d(s0, s1, 'fault_19')}"),
     ]
 
@@ -161,8 +185,12 @@ def stop_case(ctx, label: str, keyed: bool) -> None:
             o.idle(0.2)
         try:
             hold(h, o, 0.3)  # DDC0 streaming before the stop
-            ctx.fixture(TIMEBASE, action="stop", in_us=0)
+            ack = ctx.fixture(TIMEBASE, action="stop", in_us=0) or {}
+            ctx.check(f"{label}: the time base stop armed (cpu.timebase)", bool(ack.get("armed")), f"{ack}")
             hold(h, o, SETTLE_S)
+            rd = ctx.fixture(TIMEBASE, action="read") or {}
+            ctx.check(f"information (not judged): {label}: the fixture's state after the settle", True,
+                      ", ".join(f"{k} {rd.get(k)}" for k in ("state", "stopped_at_us", "cyccnt", "cyccntena_written")))
             regs = regs_now(h)
             if keyed:
                 from .t_atu import read
@@ -207,8 +235,9 @@ def restart_case(ctx, label: str) -> None:
     ctx.check(f"{label}: DDC0 streams again", n_ddc0 > 0, f"{n_ddc0} DDC0 packets in 0.5 s")
     ctx.check(f"{label}: fault_19 kept over the RESTART", d(s0, stats(ctx), "fault_19") == 0,
               f"fault_19 +{d(s0, stats(ctx), 'fault_19')}")
-    # with the fixture still holding the time base stopped: the fault again after the start
-    ctx.fixture(TIMEBASE, action="stop", in_us=0)
+    # with the fixture still holding the time base stopped over the reset (keep_over_reset): the fault again after the
+    # start
+    ctx.fixture(TIMEBASE, action="stop", in_us=0, keep_over_reset=True)
     restart(ctx, label)
     with Host(ctx.net) as h:
         owner(ctx, h, arm=False)
@@ -219,6 +248,15 @@ def restart_case(ctx, label: str) -> None:
     ctx.check(f"{label}: with the fixture still holding, the fault again after the start (FAULT_CODE 19)",
               regs.get("code") == INTERNAL_ERROR, f"{regs}")
     restart(ctx, label)
+
+
+def core_time_reads(ctx) -> tuple[bool, str]:
+    """Whether the endpoint states emu's core-time read fix (emulator.core_time_reads true), and how the row knows."""
+    v = (ctx.endpoint.get("emulator") or {}).get("core_time_reads")
+    if v is True:
+        return True, "endpoint.json: emulator.core_time_reads true"
+    return False, (f"stale core-time reads: emulator.core_time_reads {v!r} (CYCCNT true only at a "
+                   "block's end, where DL1 sees zero spans with nothing stopped)")
 
 
 def no_fixture_case(ctx, label: str) -> None:
@@ -258,10 +296,10 @@ def no_fixture_case(ctx, label: str) -> None:
 @test("T-A3-83")
 def t_a3_83(ctx: Ctx):
     """A3.10 "time base stops" (spec 9686ae02): cases (a) to (d) of the row. Blocked until emu's fixture that stops
-    the time base (TIMEBASE, provisional name)."""
+    the time base (TIMEBASE), offered only on the read-fixed model (emulator.core_time_reads true)."""
     if TIMEBASE not in ctx.endpoint.get("fixtures", []):
-        raise Blocked(f"needs emu's fixture that stops the time base DL1 counts on ({TIMEBASE}, provisional: "
-                      "CYCCNTENA cleared at a chosen time), not yet pushed")
+        raise Blocked(f"needs emu's fixture that stops the time base DL1 counts on ({TIMEBASE}, emu b700013d; "
+                      "offered only with emulator.core_time_reads true)")
     ctx.need("console.log")
     from .t_emu_a3 import tx_path
     stop_case(ctx, "(a) unkeyed, DDC0 at 192 ksps", keyed=False)
@@ -276,4 +314,9 @@ def t_a3_83(ctx: Ctx):
         restart(ctx, "(b)")
     else:
         ctx.part("(b) keyed: needs the emu-keys build (TX unlocked)")
-    no_fixture_case(ctx, "(d) no fixture, under load, sheds and the flood")
+    exact, how = core_time_reads(ctx)
+    if exact:
+        ctx.check("information (not judged): (d) runs on the read-fixed model", True, how)
+        no_fixture_case(ctx, "(d) no fixture, under load, sheds and the flood")
+    else:
+        ctx.part(f"(d) no fixture, under load: {how}")

@@ -28,11 +28,37 @@ class Points(unittest.TestCase):
     def test_fault(self):
         regs = {"safety": 1, "code": 19, "class": 2}
         log = ["start", "dl1-cycle-counter"]
-        con = ["dl1: cycle counter stopped"]
+        con = ["[12.5] app: FAULT code 19 (class 2) entered"]
         s1 = dict(S0, fault_19=1)
         self.assertTrue(all(ok for _, ok, _ in S.fault_point(regs, log, con, S0, s1)))
         bad = S.fault_point(dict(regs, code=10), [], con * 2, S0, dict(S0, fault_19=2))
         self.assertEqual([ok for _, ok, _ in bad], [False, False, False, False])
+
+    def test_the_console_line_format(self):
+        """Gate 556 F1: the fault's own console line, pinned to the format relayed from fw-m4 (fault.rs's line)."""
+        self.assertEqual(S.FAULT_LINE.format(code=19, cls=2), "app: FAULT code 19 (class 2) entered")
+        regs, log, s1 = {"safety": 1, "code": 19, "class": 2}, ["dl1-cycle-counter"], dict(S0, fault_19=1)
+        one = lambda con: S.fault_point(regs, log, con, S0, s1)[2][1]
+        self.assertTrue(one(["app: FAULT code 19 (class 2) entered", "other"]))
+        self.assertFalse(one(["dl1: cycle counter stopped"]), "the dropped line is not the fault's")
+        self.assertFalse(one(["app: FAULT code 190 (class 2) entered"]))
+        self.assertFalse(one(["app: FAULT code 19 (class 1) entered"]))
+        self.assertFalse(one(["app: FAULT code 19 (class 2) entered"] * 2), "exactly once")
+
+    def test_core_time_reads(self):
+        """Gate 556 N1: (d) only where endpoint.json states emulator.core_time_reads true."""
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        ok, how = S.core_time_reads(c)
+        self.assertFalse(ok)
+        self.assertIn("stale core-time reads", how)
+        c.endpoint["emulator"] = {"core_time_reads": True}
+        self.assertTrue(S.core_time_reads(c)[0])
+        c.endpoint["emulator"] = {"core_time_reads": "true"}
+        self.assertFalse(S.core_time_reads(c)[0], "only the boolean true")
+
+    def test_keep_over_reset_in_c(self):
+        import inspect
+        self.assertIn("keep_over_reset=True", inspect.getsource(S.restart_case))
 
     def test_shed(self):
         s1 = dict(S0, rx_lost=900)
