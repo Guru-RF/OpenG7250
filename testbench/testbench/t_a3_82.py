@@ -615,11 +615,28 @@ def load_point(rec: dict, points: dict) -> tuple[bool, str]:
     return not why, ("; ".join(why) + "; " if why else "") + detail
 
 
+def last_hp_send(entries: list[dict], host_port: int, before_us: int | None) -> tuple[int | None, str]:
+    """The keyed timeout's reference (emu on f82g, 30 Dec): net.log's last High Priority packet to the radio's port
+    1027 before RF off (before_us), the last one the image acted on, its t_us on the radio's clock; from the owner's
+    port (host_port), else from any peer (named). (t_us or None, the source named)."""
+    from .p2 import PORT_HP
+    if before_us is None:
+        return None, "no RF off to time from"
+    hp = [e for e in entries if e.get("dir") == "to_radio" and e.get("radio_port") == PORT_HP
+          and e.get("t_us") is not None and e["t_us"] < before_us]
+    own = [e["t_us"] for e in hp if str(e.get("peer", "")).endswith(f":{host_port}")]
+    if own:
+        return max(own), "net.log's arrival"
+    if hp:
+        return max(e["t_us"] for e in hp), "net.log's arrival (no entry from the owner's port; any peer)"
+    return None, "no High Priority packet in net.log before RF off"
+
+
 def kt_point(off: int | None, t_ref: int | None, src: str, kt_ms: int) -> tuple[bool, str]:
     """The keyed timeout: RF off (rf.log rf 0) not before KEYED_TIMEOUT (where timed from the arrival) and by
     KEYED_TIMEOUT + 10 ms after the last High Priority packet; from the bench's mark the upper bound only."""
     d = None if None in (off, t_ref) else off - t_ref
-    lo = kt_ms * 1000 if src == "net.log's arrival" else None
+    lo = kt_ms * 1000 if src.startswith("net.log's arrival") else None
     ok = d is not None and d <= kt_ms * 1000 + KT_TOL_US + (0 if lo is not None else 2_000) and (lo is None or d >= lo)
     return ok, f"RF off {None if d is None else d / 1000} ms after the last packet ({src})"
 
@@ -689,7 +706,6 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     part."""
     from .core import radio_wait
     from .emu_sensors import adc_at, raw_word
-    from .t_b10_more import last_hp_arrival
     from .t_emu_a3 import BANDS_HZ, lag_step_check, retune_hold_s
     from .t_m3_caps import injected, iq_feed
     from .t_m3_faults import NORMAL, sensors
@@ -745,6 +761,10 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 left_s = secs - (mark(ctx) - t_s) / 1e6 - kt_ms / 1000 - 0.5
                 if left_s > 0:
                     p.o.idle(left_s)
+                netlog = "net.log" in ctx.endpoint.get("fixtures", [])
+                if netlog:  # the last High Priority send from net.log (emu on f82g: the mark was 22.5 ms late)
+                    ctx.fixture("net.log", action="start")
+                    p.o.idle(0.03)  # High Priority packets in the log
                 t_last = mark(ctx)
                 radio_wait(ctx, kt_ms / 1000 + 0.2, every=0.01)  # no High Priority packet: the keyed timeout
                 rf_ev = p.events()
@@ -764,9 +784,12 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     events = trace_events(ctx)
     applied = adc_at(events, SWR_TRIP[0], raw_word(ctx, SWR_TRIP[0], SWR_TRIP[1]), since)
     off, how = first_rf_off(rf_ev, t_last, events)
-    t_ref, src = last_hp_arrival(ctx, h, off), "net.log's arrival"
+    t_ref, src = None, "the bench's mark after its last send"
+    if netlog:
+        from .t_a2 import netlog_read
+        t_ref, src = last_hp_send(netlog_read(ctx), h.port, off)
     if t_ref is None:
-        t_ref, src = t_last, "the bench's mark after its last send"
+        t_ref, src = t_last, f"the bench's mark after its last send ({src})"
     # the load in force at the judged points, else the case is a part (gate 546 F1)
     loaded, ld = load_point(rec, {"the first retune": t_retune, "the SWR word applied": applied,
                                   "the keyed timeout's RF off": off})

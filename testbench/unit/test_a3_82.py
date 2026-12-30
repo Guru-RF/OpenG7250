@@ -435,6 +435,35 @@ class DutyPoints(unittest.TestCase):
         self.assertTrue(S.trip_point([{"kind": "rf", "t_us": 8_000, "value": 0}], 1_000, [], t_reset=31_000)[0])
         self.assertIsNone(S.trip_point([], None, [], t_reset=31_000, rf_on=False)[0])
 
+    def test_kt_reference_netlog_last_hp_send(self):
+        """emu on f82g: the keyed timeout from net.log's last High Priority send acted on (48.040480 s), not the
+        bench's mark 22.5 ms later: RF off at 48.139894 s is 99.414 ms after it."""
+        from testbench.p2 import PORT_HP
+        e = lambda t, port=PORT_HP, peer="10.0.0.2:5000", d="to_radio": {"dir": d, "radio_port": port, "peer": peer,
+                                                                          "t_us": t}
+        log = [e(48_030_480), e(48_040_480), e(48_050_000, port=1029), e(48_045_000, d="from_radio"),
+               e(48_200_000)]
+        t, src = S.last_hp_send(log, 5000, 48_139_894)
+        self.assertEqual((t, src), (48_040_480, "net.log's arrival"))
+        ok, d = S.kt_point(48_139_894, t, src, 100)
+        self.assertIn("99.414 ms", d)
+        self.assertFalse(ok, "f82g's figures: 0.586 ms before KEYED_TIMEOUT, B10.5's lower bound (unchanged here)")
+        self.assertTrue(S.kt_point(48_140_480, t, src, 100)[0])
+        self.assertTrue(S.kt_point(48_150_480, t, src, 100)[0])
+        t2, src2 = S.last_hp_send([e(48_040_480, peer="10.0.0.2:6000")], 5000, 48_139_894)
+        self.assertEqual(t2, 48_040_480)
+        self.assertIn("any peer", src2)
+        self.assertFalse(S.kt_point(48_139_894 + 15_000, t2, src2, 100)[0], "the lower and upper bound from net.log")
+        self.assertEqual(S.last_hp_send([], 5000, 1)[0], None)
+        self.assertEqual(S.last_hp_send(log, 5000, None)[0], None)
+
+    def test_kt_reference_wiring(self):
+        import inspect
+        src = inspect.getsource(S.duty_case)
+        self.assertLess(src.index('ctx.fixture("net.log", action="start")'), src.index("t_last = mark(ctx)"))
+        self.assertIn("t_ref, src = last_hp_send(netlog_read(ctx), h.port, off)", src)
+        self.assertNotIn("last_hp_arrival", src)
+
     def test_trip_tied_to_the_swr_unkey(self):
         """Gate 568 N1: the credited RF off must be the trip's: RF held off to tb's reset (no rf 1 between) and
         TX_STATE unkey reason 4 with limit id LIMIT_SWR."""
