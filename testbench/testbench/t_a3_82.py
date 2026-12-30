@@ -752,7 +752,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
         try:
             if kt_ms != 500:
                 h.write([(KEYED_TIMEOUT, kt_ms)])
-            from .t_m3_caps import SWR_INACTIVE, swr_precondition, swr_s2_in_force
+            from .t_m3_caps import swr_outcome, swr_precondition, swr_s2_in_force
             s2 = swr_s2_in_force(h)  # (1) of the SWR row's preconditions (fw-m4, 30 Dec), unkeyed
             with iq_feed(ctx, h, 0.05):
                 p.o.set(ptt=True)
@@ -778,18 +778,27 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 # SWR_S2), held until RF off or the bound, tb's reset after; RF off judged before that reset
                 swr_rf_on = wait_rf_on(ctx, p)
                 since = mark(ctx)
-                swr_ts, swr_pre, swr_during = None, (None, "RF not on: not read"), None
+                swr_ts, swr_pre, swr_during, swr_act = None, (None, "RF not on: not read"), None, False
                 if swr_rf_on:
+                    from .t_atu import read
                     injected(ctx, SWR_FWD[0], SWR_FWD[1], True)
                     p.o.idle(0.03)
                     # fw-m4 (30 Dec): the SWR row compares only with S2 in force, the power laws valid, forward above
-                    # P_min, keyed; else a part, never a missed trip
+                    # P_min, keyed; gate 574 F1: no S2 or a low forward word a part, a failed reading with tb's set in
+                    # force the image's fail unless SENSOR_IMPLAUSIBLE and the unkey (judged, the next key refused)
+
+                    def rekey():
+                        p.o.set(ptt=False)
+                        p.o.idle(0.1)
+                        p.o.set(ptt=True)
+                        p.o.idle(0.1)
+                        return read(h, TX_STATE)
                     swr_pre = swr_precondition(ctx, h, SWR_FWD[1], s2, gap=lambda: p.o.idle(0.01))
+                    swr_act = swr_outcome(ctx, f"{label}: the SWR row", swr_pre, rekey)
                     since = mark(ctx)
-                    if swr_pre[0]:
+                    if swr_act:
                         injected(ctx, SWR_TRIP[0], SWR_TRIP[1], True)
                         hold_until_off(ctx, p, since)
-                        from .t_atu import read
                         from .t_b9 import TLM_SWR
                         from .t_a3_81 import LIMIT_STATUS
                         h.recv(0.002)  # the host's socket drained right before the read (the drain audit, openg7250)
@@ -882,12 +891,12 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
               "LIMIT_STATUS and TLM_SWR during it", True,
               f"{swr_pre[1]}; during: LIMIT_STATUS, TLM_SWR {swr_during}")
     ok, d = trip_point(rf_ev, applied, events, t_reset, swr_rf_on, swr_ts)
-    if swr_rf_on and not swr_pre[0]:
-        ok, d = None, f"{SWR_INACTIVE}: {swr_pre[1]}"
     swr_name = (f"{label}: SWR above S2 (sensor.set while keyed, forward {SWR_FWD[1] / 1000:g} W and reverse "
                 f"{SWR_TRIP[1] / 1000:g} W, SWR {SWR_RATIO:g} against S2 {SWR_S2:g}): RF off within {TRIP_MS} ms of the "
                 f"word applied, before tb's reset of the words, held off to it, TX_STATE reason 4 with LIMIT_SWR (Table A3-2)")
-    if ok is None:
+    if swr_rf_on and not swr_act:
+        pass  # swr_outcome judged it (a part, the image failing open, or SENSOR_IMPLAUSIBLE's reaction)
+    elif ok is None:
         ctx.part(f"{swr_name}: {d}")
         ctx.no_pass = True
     else:

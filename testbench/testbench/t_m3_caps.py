@@ -210,24 +210,29 @@ P_MIN_MW = 1_000  # Table P-3's P_min: SWR evaluated only above it (TLM_SWR 0 at
 SWR_INACTIVE = "precondition: SWR row not active"
 
 
-def swr_row_active(s2, sv, tlm_swr, fwd_mw: int) -> tuple[bool, str]:
-    """fw-m4 (30 Dec): the image's SWR row compares only when (1) a P-PWR-2 SWR row is in force (LIMIT_SWR reads
-    the S2 in force, 0 until the build holds S2: Table B8-2), (2) the P-SEN-1 laws give forward and reverse power
-    (SENSOR_VALID bits 0 and 1), (3) the forward power is strictly above P_min (the word sent, and TLM_SWR non-zero:
-    the image evaluated SWR, 0 at or under P_min or with a power invalid), (4) keyed (the caller's). (ok, detail)."""
-    why = []
+def swr_row_active(s2, sv, tlm_swr, fwd_mw: int) -> tuple[str, str]:
+    """fw-m4 (30 Dec): the image's SWR row compares only when (1) a P-PWR-2 SWR row is in force (LIMIT_SWR reads the
+    S2 in force, 0 until the build holds S2: Table B8-2), (2) the P-SEN-1 laws give forward and reverse power
+    (SENSOR_VALID bits 0 and 1), (3) forward strictly above P_min (TLM_SWR non-zero: the image evaluated SWR), (4)
+    keyed (the caller's). Gate 574 F1 (spec 32b32083: a failed reader with bit 4 = 1 gives SENSOR_IMPLAUSIBLE within
+    10 ms and unkeys): read keyed with tb's set in force, only (1) and a forward word sent at or under P_min are the
+    bench's ('part'); (2), and (3) with both valid and the forward sent above P_min, are the image failing open
+    ('fail', unless the caller finds SENSOR_IMPLAUSIBLE entered and unkeyed: swr_outcome). ('active' | 'part' | 'fail',
+    detail)."""
+    part, fail = [], []
     if not s2:
-        why.append(f"(1) no P-PWR-2 SWR row in force (LIMIT_SWR {s2})")
-    if sv is None or not (sv & 1 and sv >> 1 & 1):
-        why.append(f"(2) SENSOR_VALID {None if sv is None else hex(sv)}: forward and reverse power not both valid "
-                   "(P-SEN-1 law pending)")
+        part.append(f"(1) no P-PWR-2 SWR row in force (LIMIT_SWR {s2})")
     if fwd_mw <= P_MIN_MW:
-        why.append(f"(3) forward sent {fwd_mw} mW, not above P_min {P_MIN_MW} mW")
-    if not tlm_swr:
-        why.append(f"(3) TLM_SWR {tlm_swr}: the image did not evaluate SWR (forward at or under P_min, or a power "
-                   "invalid)")
+        part.append(f"(3) forward sent {fwd_mw} mW, not above P_min {P_MIN_MW} mW")
+    if sv is None or not (sv & 1 and sv >> 1 & 1):
+        fail.append(f"(2) SENSOR_VALID {None if sv is None else hex(sv)}: forward and reverse power not both valid "
+                    "with tb's set in force, keyed")
+    elif not tlm_swr and fwd_mw > P_MIN_MW:
+        fail.append(f"(3) TLM_SWR {tlm_swr} with both valid and the forward sent above P_min: the image did not "
+                    "evaluate SWR")
     detail = f"LIMIT_SWR {s2}, SENSOR_VALID {None if sv is None else hex(sv)}, TLM_SWR {tlm_swr}, forward {fwd_mw} mW"
-    return not why, ("; ".join(why) + "; " if why else "") + detail
+    verdict = "part" if part else "fail" if fail else "active"
+    return verdict, ("; ".join(part + fail) + "; " if part or fail else "") + detail
 
 
 def swr_s2_in_force(h):
@@ -237,20 +242,50 @@ def swr_s2_in_force(h):
     return read(h, LIMIT_SWR)
 
 
-def swr_precondition(ctx, h, fwd_mw: int, s2, gap=None) -> tuple[bool, str]:
-    """Keyed, with the forward word in place and no reverse yet: SENSOR_VALID, TLM_SWR and LIMIT_STATUS read (gap()
-    between the reads keeps the High Priority packets going), judged by swr_row_active with s2 (swr_s2_in_force, read
-    before); LIMIT_STATUS named."""
+def swr_precondition(ctx, h, fwd_mw: int, s2, gap=None) -> tuple[str, str, int | None, int | None]:
+    """Keyed, with the forward word in place and no reverse yet: SENSOR_VALID, TLM_SWR, LIMIT_STATUS, FAULT_CODE and
+    TX_STATE read (gap() between the reads keeps the High Priority packets going), judged by swr_row_active with s2
+    (swr_s2_in_force, read before). (verdict, detail, FAULT_CODE, TX_STATE)."""
     from .t_atu import read
     from .t_b9 import TLM_SWR
     from .t_a3_81 import LIMIT_STATUS
+    from .p2 import FAULT_CODE, TX_STATE
     out = []
-    for a in (SENSOR_VALID, TLM_SWR, LIMIT_STATUS):
+    for a in (SENSOR_VALID, TLM_SWR, LIMIT_STATUS, FAULT_CODE, TX_STATE):
         out.append(read(h, a))
         if gap:
             gap()
-    ok, d = swr_row_active(s2, out[0], out[1], fwd_mw)
-    return ok, f"{d}, LIMIT_STATUS {out[2]} (before the reverse word)"
+    v, d = swr_row_active(s2, out[0], out[1], fwd_mw)
+    return v, (f"{d}, LIMIT_STATUS {out[2]}, FAULT_CODE {out[3]}, TX_STATE "
+               f"{None if out[4] is None else hex(out[4])} (before the reverse word)"), out[3], out[4]
+
+
+SENSOR_IMPLAUSIBLE = 9  # FAULT_CODE (Table B8-3), class 2
+
+
+def swr_outcome(ctx, label: str, pre, rekey) -> bool:
+    """swr_precondition's reading to the row (gate 574 F1): 'active' True; 'part' a part named SWR_INACTIVE, no pass;
+    'fail': where the image entered SENSOR_IMPLAUSIBLE (FAULT_CODE 9) and is unkeyed (TX_STATE bit 0 clear), that is
+    judged as Table A3-2's reaction (spec 32b32083; its 10 ms not timed here: the reading's failure moment is the
+    image's own) and the next key must be refused (rekey(): a new PTT edge, TX_STATE after it); else a fail: the
+    image fails open. False in both."""
+    verdict, d, fault, ts = pre
+    if verdict == "active":
+        return True
+    if verdict == "part":
+        ctx.part(f"{label}: {SWR_INACTIVE}: {d}")
+        ctx.no_pass = True
+        return False
+    if fault == SENSOR_IMPLAUSIBLE and ts is not None and not ts & 1:
+        ctx.check(f"{label}: a failed power reading keyed with tb's set in force: SENSOR_IMPLAUSIBLE entered and "
+                  "unkeyed (Table A3-2; spec 32b32083; the 10 ms not timed here)", True, d)
+        t2 = rekey()
+        ctx.check(f"{label}: the next key refused while SENSOR_IMPLAUSIBLE stands (class 2, until a reset)",
+                  t2 is not None and not t2 & 1, f"TX_STATE after a new PTT edge {None if t2 is None else hex(t2)}")
+        return False
+    ctx.check(f"{label}: the image fails open: a failed power reading keyed with tb's set in force and no "
+              "SENSOR_IMPLAUSIBLE with an unkey (spec 32b32083: within 10 ms)", False, d)
+    return False
 
 
 def cap_readings(ctx, h, label: str) -> None:

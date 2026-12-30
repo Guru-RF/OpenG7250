@@ -622,7 +622,7 @@ def t_a3_e04(ctx: Ctx):
             o.hp = dict(duc0_hz=F_TX, drive=255)
             o.setup(CLASS_SSB)
             o.write([(LIMIT_FWD_POWER, LIMITS_MW[0])])
-            from .t_m3_caps import SWR_INACTIVE, swr_precondition, swr_s2_in_force
+            from .t_m3_caps import swr_outcome, swr_precondition, swr_s2_in_force
             s2 = swr_s2_in_force(h)  # the SWR row's (1), unkeyed (fw-m4, 30 Dec)
             # non-zero DUC I&Q for the whole keyed spell, as a PTT SSB host feeds it (fw-m3, 15 Dec, ek35: with no
             # samples commanding RF, the SWR injection's forward reading above P_rf_off was 'RF while not keyed' from
@@ -639,8 +639,16 @@ def t_a3_e04(ctx: Ctx):
             # keyed: read with the forward word alone first; not active, the two SWR steps a part, not a missed cap
             sensor(fwd_power_mw=SWR_25["fwd_power_mw"])
             o.idle(0.05)
-            swr_ok, swr_d = swr_precondition(ctx, h, SWR_25["fwd_power_mw"], s2, gap=lambda: o.idle(0.01))
-            ctx.check("information (not judged): the SWR row's preconditions before SWR 2.5", True, swr_d)
+            swr_pre = swr_precondition(ctx, h, SWR_25["fwd_power_mw"], s2, gap=lambda: o.idle(0.01))
+            ctx.check("information (not judged): the SWR row's preconditions before SWR 2.5", True, swr_pre[1])
+
+            def rekey():
+                o.set(ptt=False)
+                wait_radio(o, REKEY_AFTER_S)
+                o.set(ptt=True)
+                o.idle(0.2)
+                return read(h, TX_STATE)
+            swr_ok = swr_outcome(ctx, "SWR 2.5 while keyed: the SWR row", swr_pre, rekey)
             sensor(**SWR_25)
             o.idle(0.2)
             steps.append(("SWR 2.5 while keyed: capped at P_swr", now_us(ctx), "cap" if swr_ok else "inactive"))
@@ -648,9 +656,7 @@ def t_a3_e04(ctx: Ctx):
             o.idle(0.2)
             steps.append(("SWR back to 1 in the same transmission: the cap held", now_us(ctx),
                           "cap" if swr_ok else "inactive"))
-            if not swr_ok:
-                ctx.part(f"SWR 2.5 while keyed: {SWR_INACTIVE}: {swr_d}")
-                ctx.no_pass = True
+
             o.set(ptt=False)
             # the unkey's sequence (t_rf_off, SEND released, T/R, t_settle) runs out in radio time before the next
             # PTT edge: an edge during it is refused, not latched (A3.1a, A3.9a item 3; fw-m3, 14 Dec, ek32: the

@@ -349,12 +349,13 @@ class T_A3_72_Caps(unittest.TestCase):
 
     def setUp(self):
         self.waits, self.keyed = [], 1
-        self.swr = (True, "LIMIT_SWR 3000, SENSOR_VALID 0x3, TLM_SWR 1000")
+        self.swr = ("active", "LIMIT_SWR 3000, SENSOR_VALID 0x3, TLM_SWR 1000", 0, 1)
 
     def test_swr_row_not_active_is_a_part(self):
-        """fw-m4, 30 Dec: the SWR row not active (here SENSOR_VALID clear): the two SWR steps not judged, a part named
-        'precondition: SWR row not active', never a missed cap; the temperature steps still judged."""
-        self.swr = (False, "(2) SENSOR_VALID 0x0: forward and reverse power not both valid")
+        """fw-m4, 30 Dec; gate 574 F1: the SWR row not active for the bench's reason (here no S2 in force): the two
+        SWR steps not judged, a part named 'precondition: SWR row not active', never a missed cap; the temperature steps
+        still judged."""
+        self.swr = ("part", "(1) no P-PWR-2 SWR row in force (LIMIT_SWR 0)", 0, 1)
         ctx = self.go([682, 682, 682, 682, 341, 341, 682])
         names = [c["name"] for c in ctx.checks]
         self.assertFalse(any(n.startswith("SWR 2.5 while keyed") or n.startswith("SWR back to 1") for n in names), names)
@@ -397,6 +398,16 @@ class T_A3_72_Caps(unittest.TestCase):
         self.assertEqual(len(self.waits), 4)
         self.assertTrue(9 < self.waits[1] < 14, self.waits)  # 25 -> 65 degC crosses 60 after about 10.4 s, + 1 s
         self.assertTrue(all(w > 3 for w in self.waits[2:]), self.waits)
+
+    def test_swr_failing_open_fails(self):
+        """Gate 574 F1: a failed power reading keyed with tb's set in force and no SENSOR_IMPLAUSIBLE: a failed check,
+        not a part; the SWR steps not judged."""
+        self.swr = ("fail", "(2) SENSOR_VALID 0x1", 0, 1)
+        ctx = self.go([682, 682, 682, 682, 341, 341, 682])
+        bad = [c["name"] for c in ctx.checks if not c["ok"]]
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("the image fails open", bad[0])
+        self.assertFalse(any("precondition" in p for p in ctx.parts), ctx.parts)
 
     def test_capped_held_uncapped_and_the_hysteresis(self):
         ctx = self.go([682, 341, 341, 682, 341, 341, 682])

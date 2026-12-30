@@ -447,23 +447,53 @@ class DutyPoints(unittest.TestCase):
         self.assertIsNone(S.trip_point([], None, [], t_reset=31_000, rf_on=False)[0])
 
     def test_swr_row_active(self):
-        """fw-m4, 30 Dec: the image's SWR row compares only with (1) S2 in force, (2) forward and reverse valid,
-        (3) forward above P_min; each missing one named."""
+        """Gate 574 F1 (spec 32b32083): only no S2 in force and a forward word sent at or under P_min are parts; with
+        tb's set in force and keyed, forward or reverse invalid, or TLM_SWR 0 with both valid and the forward above
+        P_min, are the image failing open."""
         from testbench.t_m3_caps import swr_row_active
-        self.assertTrue(swr_row_active(3000, 0b11, 1000, 10_000)[0])
-        for args, why in (((0, 0b11, 1000, 10_000), "(1)"), ((None, 0b11, 1000, 10_000), "(1)"),
-                          ((3000, 0b01, 1000, 10_000), "(2)"), ((3000, None, 1000, 10_000), "(2)"),
-                          ((3000, 0b11, 1000, 1_000), "(3) forward sent"), ((3000, 0b11, 0, 10_000), "(3) TLM_SWR")):
-            ok, d = swr_row_active(*args)
-            self.assertFalse(ok, args)
+        self.assertEqual(swr_row_active(3000, 0b11, 1000, 10_000)[0], "active")
+        for args, want, why in (((0, 0b11, 1000, 10_000), "part", "(1)"), ((None, 0b11, 1000, 10_000), "part", "(1)"),
+                                ((3000, 0b11, 0, 1_000), "part", "(3) forward sent"),
+                                ((3000, 0b01, 1000, 10_000), "fail", "(2)"), ((3000, None, 1000, 10_000), "fail", "(2)"),
+                                ((3000, 0b10, 0, 10_000), "fail", "(2)"),
+                                ((3000, 0b11, 0, 10_000), "fail", "(3) TLM_SWR")):
+            v, d = swr_row_active(*args)
+            self.assertEqual(v, want, (args, d))
             self.assertIn(why, d)
 
-    def test_f_takes_a_calibration_set(self):
-        """(f): tx_path first (tb's simulated set written where TX is locked); without it (f) a part, not run."""
-        import inspect
-        src = inspect.getsource(S.t_a3_82)
-        self.assertLess(src.index("cal = tx_path(ctx, h)"), src.index("for kt in KT_MS:"))
-        self.assertLess(src.index('elif case == "f" and not cal:'), src.index('elif case == "f":\n'))
+    def outcome(self, pre, t2=0):
+        from testbench.t_m3_caps import swr_outcome
+        c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
+        calls = []
+        r = swr_outcome(c, "x", pre, lambda: calls.append(1) or t2)
+        return r, c, calls
+
+    def test_swr_outcome(self):
+        """active: on; part: a part, no pass; fail with FAULT_CODE 9 and unkeyed: the reaction judged and the next key
+        refused (a key that comes back keyed fails); fail otherwise: the image fails open, a failed check."""
+        r, c, calls = self.outcome(("active", "d", 0, 1))
+        self.assertTrue(r)
+        self.assertEqual((c.checks, c.parts, calls), ([], [], []))
+        r, c, calls = self.outcome(("part", "(1) no P-PWR-2 SWR row", 0, 1))
+        self.assertFalse(r)
+        self.assertTrue(c.no_pass)
+        self.assertIn("precondition: SWR row not active", c.parts[0])
+        self.assertEqual(c.checks, [])
+        r, c, calls = self.outcome(("fail", "(2) SENSOR_VALID 0x1", 9, 0x00040000), t2=0x00040000)
+        self.assertFalse(r)
+        self.assertEqual(calls, [1])
+        self.assertEqual([x["ok"] for x in c.checks], [True, True])
+        self.assertIn("SENSOR_IMPLAUSIBLE entered and unkeyed", c.checks[0]["name"])
+        self.assertIn("the next key refused", c.checks[1]["name"])
+        r, c, calls = self.outcome(("fail", "(2)", 9, 0), t2=1)
+        self.assertFalse(c.checks[1]["ok"], "the next key came back keyed")
+        for fault, ts in ((0, 1), (9, 1), (None, None), (19, 0)):
+            r, c, calls = self.outcome(("fail", "(3) TLM_SWR 0", fault, ts))
+            self.assertFalse(r)
+            self.assertEqual(calls, [])
+            self.assertEqual(len(c.checks), 1)
+            self.assertFalse(c.checks[0]["ok"])
+            self.assertIn("the image fails open", c.checks[0]["name"])
 
     def test_swr_precondition_wiring(self):
         """(f): S2 read before the key; the forward word, then the preconditions, then the reverse word only when
@@ -472,16 +502,16 @@ class DutyPoints(unittest.TestCase):
         src = inspect.getsource(S.duty_case)
         self.assertLess(src.index("s2 = swr_s2_in_force(h)"), src.index("p.o.set(ptt=True)"))
         i = [src.index(k) for k in ("injected(ctx, SWR_FWD[0]", "swr_pre = swr_precondition(ctx, h, SWR_FWD[1], s2",
-                                    "if swr_pre[0]:", "injected(ctx, SWR_TRIP[0]")]
+                                    "swr_act = swr_outcome(", "if swr_act:", "injected(ctx, SWR_TRIP[0]")]
         self.assertEqual(i, sorted(i))
-        self.assertIn('ok, d = None, f"{SWR_INACTIVE}: {swr_pre[1]}"', src)
+        self.assertIn("if swr_rf_on and not swr_act:", src)
         from testbench.t_m3_caps import SWR_INACTIVE
         self.assertEqual(SWR_INACTIVE, "precondition: SWR row not active")
         from testbench import t_a3_81
         src = inspect.getsource(t_a3_81.t_a3_81)
         self.assertLess(src.index("swr_probe(ctx, s)"), src.index("unkeys = run_swr("))
-        self.assertIn('ctx.part(f"(b) and (c): {SWR_INACTIVE}: {swr_d}")', src)
         src = inspect.getsource(t_a3_81.swr_probe)
+        self.assertIn('swr_outcome(ctx, "(b) and (c): the SWR row", swr_precondition(ctx, s.h, FWD_MW, s2), rekey)', src)
         self.assertLess(src.index("s2 = swr_s2_in_force(s.h)"), src.index("s.key()"))
         self.assertLess(src.index("sensors(ctx, fwd_power_mw=FWD_MW)"), src.index("swr_precondition("))
         self.assertNotIn("rev_power_mw", src)
