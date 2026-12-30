@@ -313,7 +313,7 @@ class DutyPoints(unittest.TestCase):
     def test_args(self):
         a = S.duty_args(15.0)
         self.assertEqual((a["mode"], a["exception"], a["duty_us"], a["period_us"], a["for_us"]),
-                         ("handler", 56, 840, 1000, 15_000_000))
+                         ("handler", 56, 900, 1111, 15_000_000))
 
     def test_duty_s_clamped(self):
         c = core.Ctx({"kind": "emulator", "radio": {"ip": "x"}, "fixtures": []})
@@ -343,8 +343,14 @@ class DutyPoints(unittest.TestCase):
         self.assertFalse(S.reset_point([], 100, None, [{"line": "IWDG reset"}])[0])
 
     def test_share(self):
-        self.assertIn("share_per_s [0.84]", S.share_detail({"share_per_s": [0.84], "state": "fired"}))
-        self.assertIn("names no share", S.share_detail({"state": "fired"}))
+        d = S.share_detail({"duty": {"held_share": 0.8101, "samples": 1000, "samples_thread": 188, "holds": 13500,
+                                     "periods": 13501, "window_us": 15_000_000, "state": "ended"}})
+        self.assertIn("held_share 0.8101", d)
+        self.assertIn("samples_thread over samples) 0.1880 (188 of 1000)", d)
+        self.assertIn("holds 13500", d)
+        self.assertIn("duty null", S.share_detail({"duty": None, "state": "fired"}))
+        self.assertIn("no duty field", S.share_detail({"state": "fired"}))
+        self.assertIn("not given", S.share_detail({"duty": {"held_share": 0.81, "samples": 0}}))
 
 
 if __name__ == "__main__":

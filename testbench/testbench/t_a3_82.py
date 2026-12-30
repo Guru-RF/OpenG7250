@@ -433,7 +433,8 @@ def stall_cycles(ctx, case: str, kt_ms: int, rng: random.Random, n: int, label: 
 
 
 # ---- (f) gate's item 8: the DRDY duty load (emu's duty form of cpu.stall) -----------------------------------------
-DUTY_US, PERIOD_US = 840, 1_000  # at the first EXTI15_10 entry of each period the core held DUTY_US in the handler
+DUTY_US, PERIOD_US = 900, 1_111  # gate's item 8, the storm at the floor in the 900 us block form (thread about 19 %):
+# at the first EXTI15_10 entry of each period the core held DUTY_US in the handler
 DUTY_S = 15.0  # the keyed run under the load (10 to 20 s; a3_82_duty_s)
 DUTY_RETUNES = 40  # band changes under the load, for T-A3-76's lag (t_step)
 SWR_TRIP = ("rev_power_mw", 9_000)  # with forward 10 W: SWR above S2, Table A3-2 UNKEY
@@ -488,16 +489,26 @@ def reset_point(events: list[dict], t_s: int, cause, console: list | None) -> tu
 
 
 def share_detail(rec: dict) -> str:
-    """The share of each second the vector took, as cpu.stall's record gives it (its names kept)."""
-    keys = [k for k in rec if any(w in k for w in ("share", "duty", "held", "entries", "period"))]
-    return ", ".join(f"{k} {rec[k]}" for k in keys) or f"the record names no share ({sorted(rec)})"
+    """The shares over the duty window, as cpu.stall's {read: true} record gives them in its 'duty' field (emu
+    0a837e2c, FIXTURES.md; ratios 0 to 1 over window_us, no per-second key): held_share (held time over window_us,
+    about 0.81 at 900 of 1111) and the thread share, samples_thread over samples (50 us samples, IPSR 0); with
+    sampled_exception_share, holds, periods, hold_us_mean and window_us beside them."""
+    d = rec.get("duty") if isinstance(rec.get("duty"), dict) else None
+    if d is None:
+        return f"the record has no duty field ({'duty null' if 'duty' in rec else sorted(rec)})"
+    n, th = d.get("samples"), d.get("samples_thread")
+    thread = f"{th / n:.4f}" if isinstance(n, (int, float)) and n and isinstance(th, (int, float)) else "not given"
+    rest = ", ".join(f"{k} {d[k]}" for k in ("sampled_exception_share", "holds", "periods", "hold_us_mean",
+                                             "window_us", "state", "end_by") if k in d)
+    return (f"held_share {d.get('held_share', 'not given')}; thread share (samples_thread over samples) {thread} "
+            f"({th} of {n}); {rest}")
 
 
 def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     """(f), gate's item 8 (DRDY storm): keyed, cpu.stall's duty form holds the core DUTY_US of each PERIOD_US in the
     EXTI15_10 handler (IPSR 56) for duty_s; under it band changes (T-A3-76's lag within t_step), an SWR trip by
     sensor.set while keyed (Table A3-2 within 10 ms), then the High Priority packets stop (the keyed timeout within
-    KEYED_TIMEOUT + 10 ms); no IWDG reset; the share reached per second named. A duty form the fixture refuses is a
+    KEYED_TIMEOUT + 10 ms); no IWDG reset; held_share and the thread share (samples_thread over samples) named. A duty form the fixture refuses is a
     part."""
     from .core import radio_wait
     from .emu_sensors import adc_at, raw_word
@@ -559,7 +570,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
             h.stop()
     events = trace_events(ctx)
     # the share and its run
-    ctx.check(f"information (not judged): {label}: the share of each second EXTI15_10 took (cpu.stall's record)", True,
+    ctx.check(f"information (not judged): {label}: held_share and the thread share under EXTI15_10 (cpu.stall's duty record)", True,
               f"{share_detail(rec)}; duty {DUTY_US} of {PERIOD_US} us asked, {secs:g} s from {t_s} us")
     # T-A3-76's lag over the band changes
     fo = [t for t in fpga_tx_off(events) if t_s <= t <= t_lag_end]
