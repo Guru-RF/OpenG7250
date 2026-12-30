@@ -7,6 +7,11 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Above Table A3-2, gate review 575 F1, N1: one limit id in `TX_STATE`: a failed reader unkeys with
+  `LIMIT_SENSOR` (9), however many rows it makes unreadable; a single row's value unknown for another
+  reason unkeys with that row's id; `LIMIT_STATUS` bit 16 + *n* for every row tripped. An input
+  counts as absent only where HIS-11 records it so, never by a build, record field or calibration
+  set. T-A3-84 new (reference model): one test id more (611).
 - Above Table A3-2, gate review 573 N1: while armed or keyed, a row whose input cannot be read
   (its reader failed, or its value unknown for a reason other than the build not being calibrated)
   acts as tripped (`UNKEY`, the next key refused), whether or not P-SEN-2 lists that sensor, so a
