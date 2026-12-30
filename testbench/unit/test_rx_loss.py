@@ -268,5 +268,61 @@ class LossFreeRates(unittest.TestCase):
         self.assertIn("h.start(rate=rates[-1])", src)
 
 
+class Rec:
+    def __init__(self):
+        self.got = []
+
+    def check(self, name, ok, detail=""):
+        self.got.append((name, ok, detail))
+        return ok
+
+
+class TwoStates(unittest.TestCase):
+    """openg7250, 30 Dec: 'stream never delivered' and the console lines in a row's window (T-B6-09, T-B10-56, -57)."""
+
+    def test_never_delivered(self):
+        c = Rec()
+        self.assertFalse(R.never_delivered(c, "x", 5, None, None))
+        self.assertEqual(c.got, [])
+        self.assertTrue(R.never_delivered(c, "x", 0, {"rx_lost": 1, "rx_late": 0}, {"rx_lost": 1, "rx_late": 0}))
+        name, ok, d = c.got[0]
+        self.assertIn("stream never delivered", name)
+        self.assertTrue(ok)
+        self.assertIn("rx_lost +0, rx_late +0 as read", d)
+
+    def test_window_states(self):
+        e = [{"line": "dl1: cycle counter stopped", "t_us": 100, "boot": 1},
+             {"line": "dl1: cycle counter stopped", "t_us": 200, "boot": 1},
+             {"line": "dl1: cycle counter stopped", "t_us": 900, "boot": 2},
+             {"line": "boot: reset cause watchdog", "t_us": 800, "boot": 2},
+             {"line": "FAULT code 17 (x)", "t_us": 950, "boot": 2}, {"line": "other", "t_us": 1}]
+        stopped, fails = R.console_window_states(e)
+        self.assertEqual(stopped, ["boot 1: 'dl1: cycle counter stopped' first at 100 us, 2 time(s)",
+                                   "boot 2: 'dl1: cycle counter stopped' first at 900 us, 1 time(s)"])
+        self.assertEqual(len(fails), 2)
+        self.assertIn("at 800 us", fails[0])
+        self.assertEqual(R.console_window_states([{"line": "FAULT code 1", "t_us": 1}]), ([], []))
+
+    def window(self, before, after):
+        c = Rec()
+        c.endpoint = {"fixtures": ["console.log"]}
+        seq = iter([before, after])
+        with mock.patch("testbench.t_emu_measure.console_all", lambda ctx: next(seq)):
+            with R.ConsoleWindow(c, "T-X"):
+                pass
+        return c.got
+
+    def test_window_only_lines_after_the_start(self):
+        old = [{"line": "boot: reset cause watchdog", "t_us": 5}]
+        got = self.window(old, old + [{"line": "fine", "t_us": 9}])
+        self.assertTrue(got[1][1], "a watchdog line before the row is not the row's")
+        got = self.window(old, old + [{"line": "boot: reset cause watchdog", "t_us": 9, "boot": 2}])
+        self.assertFalse(got[1][1])
+        self.assertIn("at 9 us", got[1][2])
+
+    def test_window_not_offered(self):
+        self.assertEqual(self.window(None, None), [])
+
+
 if __name__ == "__main__":
     unittest.main()

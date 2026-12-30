@@ -95,7 +95,7 @@ class KeyedLead0148(unittest.TestCase):
     def test_the_feed_runs_before_the_key(self):
         import inspect
         from testbench import t_radio_bodies as R
-        src = inspect.getsource(R.t_b6_09)
+        src = inspect.getsource(R.b6_09_body)
         self.assertLess(src.index("o.idle(LEAD_FEED_S)"), src.index("o.set(ptt=True)"))
         self.assertIn("with iq_feed(ctx, h, 0.5):", src)
         self.assertNotIn("Load(", src)
@@ -104,7 +104,7 @@ class KeyedLead0148(unittest.TestCase):
         """0144: a DDC0 rate sent while armed is held (reason 16): the model's run of 22 Dec sent no DDC0 packet."""
         import inspect
         from testbench import t_radio_bodies as R
-        src = inspect.getsource(R.t_b6_09)
+        src = inspect.getsource(R.b6_09_body)
         self.assertIn("armed_at(ctx, h, rate,", src)
         k = src.index("armed_at(ctx, h, rate,")
         self.assertNotIn("ddc_specific(rate, True)", src[k:])
@@ -167,7 +167,7 @@ class MarkedLoss0149(unittest.TestCase):
         from testbench import t_radio_bodies as R
         self.assertEqual((R.LOSS_FREE_MAX, R.LOSS_SHARE), (96, 0.18))
         import inspect
-        src = inspect.getsource(R.t_b6_09)
+        src = inspect.getsource(R.b6_09_body)
         self.assertIn("if rate <= LOSS_FREE_MAX:", src)
         self.assertIn("marked_loss(ddc, st, s0, s1, n_want if seq_span(got) >= n_want else None,", src)
 
@@ -213,7 +213,7 @@ class B6_09Stats(unittest.TestCase):
     def test_read_at_every_rate(self):
         import inspect
         from testbench import t_radio_bodies
-        src = inspect.getsource(t_radio_bodies.t_b6_09)
+        src = inspect.getsource(t_radio_bodies.b6_09_body)
         self.assertIn("s0 = stats_of(ctx)  # every rate", src)
         self.assertIn("stats_delta(s0, s1)", src)
 

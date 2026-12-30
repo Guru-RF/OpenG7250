@@ -1554,6 +1554,14 @@ SUB_RUNS = (("none", "no TX IQ"), ("beside", "unkeyed beside the owner's DUC str
 
 @test("T-B6-09")
 def t_b6_09(ctx: Ctx):
+    """T-B6-09 in its console window (openg7250, 30 Dec: a watchdog reset cause or FAULT code 17 inside it a fail, the
+    CYCCNT line information; t_rx_loss.ConsoleWindow); the row itself in b6_09_body."""
+    from .t_rx_loss import ConsoleWindow
+    with ConsoleWindow(ctx, "T-B6-09"):
+        b6_09_body(ctx)
+
+
+def b6_09_body(ctx: Ctx):
     """Each offered rate (48, 96, 192, and 384 if offered) streams without loss for a set duration, with and without TX
     IQ. Loss: a gap in the DDC0 sequence numbers; duration params b6_09_s (default 2 s). Spec 173e47f4 (0142): with no
     DUC I&Q stream, and unkeyed beside the owner's DUC stream (192 ksps; duc.feed, net.inject or the host), each rate
@@ -1628,6 +1636,8 @@ def t_b6_09(ctx: Ctx):
                     disarm_before_stop(ctx, h, f"{rate} ksps, {where}")
                 h.stop()
             got = [d for p_, d, _ in pk if p_ == PORT_DDC0]
+            from .t_rx_loss import never_delivered
+            never_delivered(ctx, f"{rate} ksps, {where}", len(got), s0, s1)
             ctx.check(f"information (not judged): {rate} ksps, {where}: the window, {win_s:.2f} s of radio time, "
                       f"{win_n} DDC0 packets in it; {len(got)} with the brackets and the tail", True,
                       f"span {seq_span(got)} sequence numbers")
@@ -1708,6 +1718,8 @@ def t_b6_09(ctx: Ctx):
                     sign = lag_sign(len(tail), ddc0_status(h))  # after the judged set, still keyed
                     o.set(ptt=False)
                 keyed_lead(ctx, depth, rate)
+                from .t_rx_loss import never_delivered
+                never_delivered(ctx, f"{rate} ksps with TX IQ (keyed)", len(got), None, None)
                 ctx.check(f"information (not judged): {rate} ksps with TX IQ (keyed): the window, {win_s:.2f} s of radio "
                           f"time, {win_n} DDC0 packets in it; {len(got)} with the tail", True,
                           f"span {seq_span(got)} sequence numbers")

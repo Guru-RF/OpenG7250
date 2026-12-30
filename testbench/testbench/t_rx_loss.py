@@ -384,3 +384,62 @@ def t_b11_18(ctx: Ctx):
         ctx.part("a key and an unkey raise neither: needs the TX path (M4, or the 0129 keying build)")
         h.stop()
     diag_lines(ctx)  # the counts above the forced ones, by cause, from hw.trace (information)
+
+
+# ---- two states told apart from an ordinary loss (openg7250, 30 Dec): T-B6-09, T-B10-56, T-B10-57 ---------------
+CYCCNT_STOPPED = "dl1: cycle counter stopped"  # fw-m4's CYCCNT builds: information, per boot
+WINDOW_FAILS = ("boot: reset cause watchdog", "FAULT code 17")  # inside a row's window: a fail, with its time
+
+
+def never_delivered(ctx, label: str, n_ddc0: int, s0: dict | None, s1: dict | None) -> bool:
+    """A sub-run with no DDC0 packet received while the stream was asked for, named as its own state: 'stream never
+    delivered', with rx_lost and rx_late as read (the firmware can lose edges uncounted in that state, so the counters
+    do not bound the loss there). Information beside the sub-run's verdict; True where it is that state."""
+    if n_ddc0:
+        return False
+    from .t_radio_bodies import stats_delta
+    ctx.check(f"information (not judged): {label}: stream never delivered (0 DDC0 packets while the stream was asked "
+              "for), not an ordinary loss", True,
+              f"{stats_delta(s0, s1)} as read; the firmware can lose edges uncounted in that state")
+    return True
+
+
+def console_window_states(entries: list) -> tuple[list[str], list[str]]:
+    """The console lines of a row's window: (each boot's 'dl1: cycle counter stopped' lines, quoted with the first
+    time and the count; every 'boot: reset cause watchdog' or 'FAULT code 17' line, with its time)."""
+    stopped: dict = {}
+    fails = []
+    for e in entries:
+        line, t, boot = str(e.get("line", "")), e.get("t_us"), e.get("boot", 0)
+        if CYCCNT_STOPPED in line:
+            b = stopped.setdefault(boot, [t, 0, line.strip()])
+            b[1] += 1
+        if any(w in line for w in WINDOW_FAILS):
+            fails.append(f"'{line.strip()}' at {t} us (boot {boot})")
+    return ([f"boot {b}: '{q}' first at {t} us, {n} time(s)" for b, (t, n, q) in sorted(stopped.items())], fails)
+
+
+class ConsoleWindow:
+    """A row's window on the console (console.log entries from its start, every boot): at the end the CYCCNT line as
+    information and a watchdog reset cause or FAULT code 17 inside it as a fail. Not offered: nothing named."""
+
+    def __init__(self, ctx, label: str):
+        self.ctx, self.label = ctx, label
+
+    def __enter__(self):
+        from .t_emu_measure import console_all
+        pre = console_all(self.ctx)
+        self.n0 = None if pre is None else len(pre)
+        return self
+
+    def __exit__(self, et, ev, tb):
+        if et is not None or self.n0 is None:
+            return False
+        from .t_emu_measure import console_all
+        win = (console_all(self.ctx) or [])[self.n0:]
+        stopped, fails = console_window_states(win)
+        self.ctx.check(f"information (not judged): {self.label}: '{CYCCNT_STOPPED}' on the console in the row's window "
+                       "(fw-m4's CYCCNT builds)", True, "; ".join(stopped) or "none")
+        self.ctx.check(f"{self.label}: no '{WINDOW_FAILS[0]}' or '{WINDOW_FAILS[1]}' line on the console in the row's "
+                       "window", not fails, "; ".join(fails) or f"none in {len(win)} lines")
+        return False

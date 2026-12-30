@@ -682,6 +682,13 @@ def dl1_info(ctx, before, s0, s1, tag: str) -> None:
 @test("T-B10-56")
 @item4_after("T-B10-56")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_56(ctx: Ctx):
+    """T-B10-56 in its console window (openg7250, 30 Dec; t_rx_loss.ConsoleWindow); the row itself in b10_56_body."""
+    from .t_rx_loss import ConsoleWindow
+    with ConsoleWindow(ctx, "T-B10-56"):
+        b10_56_body(ctx)
+
+
+def b10_56_body(ctx: Ctx):
     """0142 item 2 (B10.7 "DDC0 beside a DUC stream"): unkeyed, DDC0 at 192 ksps and the owner's DUC stream at 192 ksps
     for 10 s of radio time: DDC0 without a skip, rx_lost unchanged; gap_1029 (allowed to rise), duc_not_tx, bus.load
     and busy_pass_max_us reported, and which path (item 3) the counters show. Keyed half: at the key the reads of port
@@ -698,6 +705,8 @@ def t_b10_56(ctx: Ctx):
         owner(ctx, h, 192, arm=False)
         w, s0, s1, sent = unkeyed_run(ctx, h, UNKEYED_S)
         h.stop()
+    from .t_rx_loss import never_delivered
+    never_delivered(ctx, f"DDC0 at 192 ksps {tag}", len(w.ddc0), s0, s1)
     unkeyed_judged(ctx, w, s0, s1, tag, w.end)
     unkeyed_info(ctx, s0, s1, sent, tag)
     dl1_info(ctx, dl0, s0, s1, tag)
@@ -736,6 +745,13 @@ def keyed_half(ctx, kmax: int):
 @test("T-B10-57")
 @item4_after("T-B10-57")  # A3.9a item 4 at every unkey, by hw.trace seq (gate, 27 Dec)
 def t_b10_57(ctx: Ctx):
+    """T-B10-57 in its console window (openg7250, 30 Dec; t_rx_loss.ConsoleWindow); the row itself in b10_57_body."""
+    from .t_rx_loss import ConsoleWindow
+    with ConsoleWindow(ctx, "T-B10-57"):
+        b10_57_body(ctx)
+
+
+def b10_57_body(ctx: Ctx):
     """0142 item 3 (B10.7 "DDC0 beside a DUC stream"): with record tx bit 4 = 0 and the owner's DUC stream at 192
     ksps, DDC0 at 192 ksps unkeyed for 10 s of radio time runs without a skip, rx_lost unchanged; duc_not_tx rises by
     no more than the packets sent (the firmware may leave port 1029 unread); bus.load and gap_1029 reported."""
@@ -753,6 +769,8 @@ def t_b10_57(ctx: Ctx):
         owner(ctx, h, 192, arm=False)
         w, s0, s1, sent = unkeyed_run(ctx, h, UNKEYED_S)
         h.stop()
+    from .t_rx_loss import never_delivered
+    never_delivered(ctx, f"DDC0 at 192 ksps {tag}", len(w.ddc0), s0, s1)
     unkeyed_judged(ctx, w, s0, s1, tag, w.end)
     d = delta(s0, s1, "duc_not_tx")
     ctx.check(f"duc_not_tx rises by no more than the DUC packets sent {tag}",
