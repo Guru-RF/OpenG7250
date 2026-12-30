@@ -202,6 +202,8 @@ python3 board/check-flash-poll.py crates/safety/src/flash_wait.rs "$out/g7250-bo
 
 echo "== fault-tolerant flash read: nothing leaves the FAULTMASK window (R0)"
 python3 board/check-faultmask.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
+# No WFI or WFE inside a handler: every DL1 span is counted with the core clock running (gate's add (2)).
+python3 board/check-no-sleep-in-handler.py "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 
 echo "== RAM kept over a reset: one address in every image (0068, A3.5)"
 python3 board/check-kept-ram.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
@@ -318,6 +320,7 @@ if [ "$G7250_EMU_KEYS_IMAGE" = 1 ]; then
   sh board/check-ramfunc.sh "$ea"
   sh board/check-ramfunc.sh "$eb"
   python3 board/check-faultmask.py "$eout/g7250-boot.elf" "$ea" "$eb"
+  python3 board/check-no-sleep-in-handler.py "$ea" "$eb"
   python3 board/check-kept-ram.py "$eout/g7250-boot.elf" "$ea" "$eb"
   python3 board/check-stack.py "$eout/g7250-boot.elf" "$ea" "$eb"
   python3 board/check-dtcm.py 12288 "$ea" "$eb"
@@ -409,6 +412,7 @@ if [ "$G7250_EMU_KEYS_PRF3_IMAGE" = 1 ]; then
   sh board/check-ramfunc.sh "$tma"
   sh board/check-ramfunc.sh "$tmb"
   python3 board/check-faultmask.py "$tmout/g7250-boot.elf" "$tma" "$tmb"
+  python3 board/check-no-sleep-in-handler.py "$tma" "$tmb"
   python3 board/check-kept-ram.py "$tmout/g7250-boot.elf" "$tma" "$tmb"
   python3 board/check-stack.py "$tmout/g7250-boot.elf" "$tma" "$tmb"
   python3 board/check-dtcm.py 12288 "$tma" "$tmb"
@@ -502,6 +506,7 @@ if [ "$G7250_EMU_DDC0_IMAGE" = 1 ]; then
   sh board/check-ramfunc.sh "$dea"
   sh board/check-ramfunc.sh "$deb"
   python3 board/check-faultmask.py "$dout/g7250-boot.elf" "$dea" "$deb"
+  python3 board/check-no-sleep-in-handler.py "$dea" "$deb"
   python3 board/check-kept-ram.py "$dout/g7250-boot.elf" "$dea" "$deb"
   python3 board/check-stack.py "$dout/g7250-boot.elf" "$dea" "$deb"
   python3 board/check-dtcm.py 12288 "$dea" "$deb"
@@ -592,6 +597,7 @@ if [ "$G7250_EMU_KEYS_DDC0_IMAGE" = 1 ]; then
   sh board/check-ramfunc.sh "$xa"
   sh board/check-ramfunc.sh "$xb"
   python3 board/check-faultmask.py "$xout/g7250-boot.elf" "$xa" "$xb"
+  python3 board/check-no-sleep-in-handler.py "$xa" "$xb"
   python3 board/check-kept-ram.py "$xout/g7250-boot.elf" "$xa" "$xb"
   python3 board/check-stack.py "$xout/g7250-boot.elf" "$xa" "$xb"
   python3 board/check-dtcm.py 12288 "$xa" "$xb"
@@ -674,6 +680,7 @@ if [ "$G7250_MEASUREMENT_IMAGE" = 1 ]; then
   sh board/check-ramfunc.sh "$ma"
   sh board/check-ramfunc.sh "$mb"
   python3 board/check-faultmask.py "$mout/g7250-boot.elf" "$ma" "$mb"
+  python3 board/check-no-sleep-in-handler.py "$ma" "$mb"
   python3 board/check-kept-ram.py "$mout/g7250-boot.elf" "$ma" "$mb"
   python3 board/check-stack.py "$mout/g7250-boot.elf" "$ma" "$mb"
   python3 board/check-dtcm.py 12288 "$ma" "$mb"

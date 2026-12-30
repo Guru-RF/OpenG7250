@@ -191,6 +191,12 @@ static DL1_SVC_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32
 static DL1_BUSY_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// Set once a vector's span read 0 cycles (fpga_gate::drdy_cycles_us: the cycle counter off or
 /// stopped, the bucket full); latched until a reset, raised as INTERNAL_ERROR ([`dl1_report`]).
+/// Every span judged starts and ends inside one EXTI15_10 entry (ExtiEnter's read to ExtiLeave's,
+/// and ExtiEnter's to the second service's read in dl1_entry_us), with no WFI or WFE between: on
+/// the M7 CYCCNT may stop in sleep while the core clock is gated, but the only sleep is the
+/// thread-mode executor's WFE, which cannot run until the handler returns, so a radio idling
+/// between interrupts cannot latch this (board/check-no-sleep-in-handler.py on every image;
+/// forbidden.rs; gate's add (2) after emu's time fault).
 static DL1_CLOCK_STOPPED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The core cycles a microsecond, from the clock tree the firmware sets (console::CORE_HZ:

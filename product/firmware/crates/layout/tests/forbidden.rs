@@ -4153,6 +4153,39 @@ fn a_tick_can_disarm_but_never_arm_601() {
     }
 }
 
+/// Gate's add (2) after emu's time fault (30 Dec): on the M7, CYCCNT may stop in sleep while the
+/// core clock is gated. Every span DL1's fail-safe judges (rx.rs dl1_cycles_us) starts and ends
+/// inside one EXTI15_10 entry: ExtiEnter's read to ExtiLeave's, and ExtiEnter's to the second
+/// service's read (dl1_entry_us). No firmware source sleeps (no WFI, no WFE); the only sleep is
+/// embassy's thread-mode executor loop, which cannot run until the handler returns; and every
+/// image is checked so (board/check-no-sleep-in-handler.py, from build.sh: every WFI and WFE in
+/// the thread-mode executor loop, called from main only). So a radio idling between interrupts
+/// cannot latch dl1-cycle-counter.
+#[test]
+fn every_dl1_span_is_inside_one_handler_entry_with_no_sleep_between() {
+    // The spans' ends: ExtiEnter's read, ExtiLeave's and the second service's, all on EXTI_ENTER.
+    let w = board_code("app/src/wakes.rs");
+    assert!(w.contains("EXTI_ENTER.store(g7250_board::flash::cycles_now(),Relaxed);"), "the span starts at ExtiEnter's read");
+    assert!(w.contains("letc=g7250_board::flash::cycles_now().wrapping_sub(EXTI_ENTER.load(Relaxed));"), "and ends at ExtiLeave's");
+    let rx = board_code("app/src/rx.rs");
+    assert_eq!(fn_body(&rx, "fndl1_entry_us()->u32{"), "{dl1_cycles_us(g7250_board::flash::cycles_now().wrapping_sub(crate::wakes::exti_enter_cycles()))}", "or at the second service's read, in the same entry");
+    assert_eq!(rx.matches("dl1_cycles_us(").count(), 3, "the definition and its two spans only");
+    assert!(board_code("app/src/net.rs").contains("EXTI15_10=>crate::wakes::ExtiEnter,crate::rx::DrdyHandler,Ch394IntHandler,crate::wakes::ExtiLeave;"), "ExtiEnter first and ExtiLeave last in the one vector");
+    // No sleep in any firmware source: the only one is embassy's thread-mode executor.
+    for (f, code) in code_lines() {
+        let c: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        for s in ["asm::wfi(", "asm::wfe(", "wfi()", "wfe()", "set_sleeponexit(", "SLEEPONEXIT"] {
+            assert!(!c.contains(s), "{}: a sleep in firmware code ({s}): it could stop CYCCNT inside a DL1 span", f.display());
+        }
+    }
+    // Every image checked so at build.
+    let b = std::fs::read_to_string(firmware_root().join("build.sh")).unwrap();
+    assert_eq!(b.matches("python3 board/check-faultmask.py").count(), b.matches("python3 board/check-no-sleep-in-handler.py").count(), "beside each image set's faultmask check");
+    assert!(b.contains("python3 board/check-no-sleep-in-handler.py \"$out/g7250-app-a.elf\" \"$out/g7250-app-b.elf\""));
+    let c = std::fs::read_to_string(firmware_root().join("board/check-no-sleep-in-handler.py")).unwrap();
+    assert!(c.contains("THREAD_RUN = \"embassy_executor::platform::thread::Executor>::run\"") && c.contains("if THREAD_RUN not in f:") && c.contains("if t in run_addrs and THREAD_RUN not in f and THREAD_MAIN not in f:"), "a sleep outside the thread-mode loop, or the loop called from elsewhere, fails the build");
+}
+
 /// Gate 596 N1: every built image's flash wait loop is checked against MIN_POLL_CYCLES
 /// (board/check-flash-poll.py, from build.sh, the constant read from flash_wait.rs), so the poll
 /// count's bound on a stopped cycle counter cannot rest on a poll faster than the constant.
