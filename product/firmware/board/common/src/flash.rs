@@ -66,7 +66,8 @@ pub const T_ERASE_MAX_MS: u32 = 4_000;
 /// that fails"; 0065 point 2).
 pub const LIMIT_MS: u32 = 2 * T_ERASE_MAX_MS;
 /// The same limit in core cycles (SYSCLK is HSI 64 MHz, no PLL); measured with the DWT cycle
-/// counter, which wraps after 67 s, far above the limit.
+/// counter, which wraps after 67 s, far above the limit, and also in polls, so that a stopped
+/// counter still gives up (g7250_safety::flash_wait).
 const LIMIT_CYCLES: u32 = LIMIT_MS * (crate::console::CORE_HZ / 1000);
 const _: () = assert!((LIMIT_MS as u64) * (crate::console::CORE_HZ as u64 / 1000) < u32::MAX as u64 / 2);
 /// The TX path check's 10 ms in cycles (A3.6b).
@@ -342,6 +343,9 @@ unsafe fn wait_and_lock(clear_bits: u32, pins: &RamPins, s: &mut g7250_safety::t
         let mut sr = rd(FLASH_SR1 as *const u32);
         let t0 = rd(DWT_CYCCNT as *const u32);
         let mut gave_up = false;
+        // The polls up to the give-up: the wait's bound when the cycle counter is stopped
+        // (g7250_safety::flash_wait; gate 571 N2).
+        let mut polls: u32 = 0;
         while sr & SR_BUSY != 0 {
             // Past the limit the operation has failed (0065 point 2), but it is still running: the
             // wait goes on here, in RAM and masked, without feeding the IWDG (fw-m2's F-T1). An
@@ -352,7 +356,8 @@ unsafe fn wait_and_lock(clear_bits: u32, pins: &RamPins, s: &mut g7250_safety::t
             if !gave_up {
                 wr(IWDG1_KR as *mut u32, 0xAAAA);
                 iwdg_refreshed(rd(DWT_CYCCNT as *const u32));
-                gave_up = rd(DWT_CYCCNT as *const u32).wrapping_sub(t0) > LIMIT_CYCLES;
+                polls = polls.saturating_add(1);
+                gave_up = g7250_safety::flash_wait::gave_up(rd(DWT_CYCCNT as *const u32).wrapping_sub(t0), polls, LIMIT_CYCLES);
             }
             // A3.6b during flash work (0066 addendum (a)): a sample at every poll, also after the
             // give-up, up to the operation's end or the watchdog (fw-m2's N2 on 7ceae91b).

@@ -16,6 +16,7 @@ compile_error!("emu-keys is never a measurement build (0129 (a))");
 compile_error!("emulator-fpga-bus is never a measurement build (0134 (a))");
 
 pub mod fault;
+pub mod flash_wait;
 pub mod fpga_gate;
 pub mod freeze;
 pub mod hp_order;

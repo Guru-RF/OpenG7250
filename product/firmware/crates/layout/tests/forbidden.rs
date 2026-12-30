@@ -1130,13 +1130,19 @@ fn an_accepted_set_ip_is_logged_with_the_sender_b3_9_d() {
 
 /// B2.3-y: during flash work the RAM wait loop feeds the IWDG at every poll up to the limit, and
 /// past it no more (fw-m2's F-T1; 0081): the feed and the limit test sit together under !gave_up
-/// inside the BSY loop. Each feed is followed by its record for wdg_gap_max_ms.
+/// inside the BSY loop. Each feed is followed by its record for wdg_gap_max_ms. The limit is on
+/// the cycle counter and on the polls (g7250_safety::flash_wait; gate 571 N2).
 #[test]
 fn the_flash_wait_feeds_the_watchdog_up_to_the_limit_only_b2_3_y() {
     let flash = board_code("common/src/flash.rs");
     // The BSY loop's own block, to its closing brace.
     let in_loop = block_at(&flash, flash.find("whilesr&SR_BUSY!=0{").expect("the BSY loop"));
-    assert!(in_loop.contains("if!gave_up{wr(IWDG1_KRas*mutu32,0xAAAA);iwdg_refreshed(rd(DWT_CYCCNTas*constu32));gave_up=rd(DWT_CYCCNTas*constu32).wrapping_sub(t0)>LIMIT_CYCLES;}"), "the feed and the limit under !gave_up");
+    assert!(in_loop.contains("if!gave_up{wr(IWDG1_KRas*mutu32,0xAAAA);iwdg_refreshed(rd(DWT_CYCCNTas*constu32));polls=polls.saturating_add(1);gave_up=g7250_safety::flash_wait::gave_up(rd(DWT_CYCCNTas*constu32).wrapping_sub(t0),polls,LIMIT_CYCLES);}"), "the feed, the poll count and the limit under !gave_up");
+    // Gate 571 N2: the limit counts polls too, so a stopped cycle counter still gives up; the
+    // count starts at 0 for each operation and moves only in the loop, before the give-up.
+    let body = fn_body(&flash, "unsafefnwait_and_lock(");
+    assert_eq!(body.matches("letmutpolls:u32=0;").count(), 1, "one poll count, from 0");
+    assert_eq!(body.matches("polls=").count(), 1, "counted only under !gave_up");
     assert_eq!(in_loop.matches("wr(IWDG1_KR").count(), 1, "one feed in the loop");
 }
 
