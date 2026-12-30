@@ -190,7 +190,7 @@ static DL1_SLICE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32:
 static DL1_SVC_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static DL1_BUSY_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// Set once a vector's span read 0 cycles (fpga_gate::drdy_cycles_us: the cycle counter off or
-/// stopped, the span counted as the cap); the console says so once ([`dl1_report`]).
+/// stopped, the bucket full); latched until a reset, raised as INTERNAL_ERROR ([`dl1_report`]).
 static DL1_CLOCK_STOPPED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The core cycles a microsecond, from the clock tree the firmware sets (console::CORE_HZ:
@@ -217,14 +217,20 @@ fn dl1_entry_us() -> u32 {
     dl1_cycles_us(g7250_board::flash::cycles_now().wrapping_sub(crate::wakes::exti_enter_cycles()))
 }
 
-/// Once a second (main.rs, after the roll): if a vector's span read 0 cycles (the cycle counter
-/// off or stopped; the span counted at the cap), one console line, once a power-on. Out of line
-/// and short: the flash budget.
+/// Once a second (main.rs, after the roll): once a vector's span read 0 cycles (DL1's time base
+/// stopped; spec 9686ae02, A3.10, T-A3-83), INTERNAL_ERROR dl1-cycle-counter is raised, once a
+/// power-on (fault::raise, latched: class 2, unkeyed and disarmed, TX blocked until a reset,
+/// logged, one console line, fault_19), and the vector's bucket is held full until a reset, so
+/// every DRDY edge is shed and counted lost (rx_lost) whatever the counter does after: DDC0
+/// stops until the reset, the rest of receive and management go on. A debug probe writing DEMCR
+/// or DWT_CTRL stops DDC0 so by design, and so does any code stopping CYCCNT (forbidden.rs: none
+/// writes it but flash::cycle_counter_on). Out of line: the flash budget.
 #[inline(never)]
 pub fn dl1_report() {
-    static SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    if DL1_CLOCK_STOPPED.load(Ordering::Relaxed) && !SAID.swap(true, Ordering::Relaxed) {
-        g7250_board::console::write_bytes(b"dl1: cycle counter stopped\r\n");
+    if DL1_CLOCK_STOPPED.load(Ordering::Relaxed) {
+        // Atomic stores: the vector's own updates of the bucket at most a second's drain lower.
+        DL1_BUSY_US.store(u32::MAX, Ordering::Relaxed);
+        crate::fault::raise_internal(g7250_safety::fault::internal::DL1_CYCLE_COUNTER);
     }
 }
 

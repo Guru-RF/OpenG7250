@@ -52,6 +52,11 @@ pub mod internal {
     /// (spec ba97dbad, A3.6: the backstop's timer interrupt above every network, DUC and FPGA bus
     /// interrupt; gate's review 232).
     pub const IRQ_PRIORITY: &str = "irq-priority";
+    /// The time base DL1 counts the DRDY vector on (the DWT cycle counter) stopped: a vector's
+    /// span read 0 cycles (spec 9686ae02, A3.10; T-A3-83): class 2, TX blocked until a reset,
+    /// DDC0 stopped until then with its losses in rx_lost, no processor reset while it stays
+    /// stopped. Not a stop code (`restart: stop` never names it), so not held to their 12.
+    pub const DL1_CYCLE_COUNTER: &str = "dl1-cycle-counter";
 }
 
 /// Whether `c` may be raised in this firmware: a fault code of Table B8-3, and not code 18,
@@ -278,5 +283,16 @@ mod tests {
         for k in [internal::FLASH, internal::LIMITS, internal::PA_DAC, internal::RF_OFF] {
             assert!(!k.is_empty() && k.len() <= 12 && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{k}");
         }
+        // Spec 9686ae02's name for DL1's stopped time base: the same form, longer (not a stop code).
+        let k = internal::DL1_CYCLE_COUNTER;
+        assert!(k == "dl1-cycle-counter" && k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+        // Once (gate on spec 9686ae02): the board raises it every second while the stop is
+        // latched; INTERNAL_ERROR enters once, a second raise is no new entry.
+        let mut g = Faults::new();
+        assert!(g.raise(code::INTERNAL_ERROR), "the first: a new entry");
+        for _ in 0..5 {
+            assert!(!g.raise(code::INTERNAL_ERROR), "again: none");
+        }
+        assert_eq!(g.flags(), 1 << code::INTERNAL_ERROR);
     }
 }

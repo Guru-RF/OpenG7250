@@ -183,11 +183,13 @@ pub const fn drdy_spent_us(t0: u32, t1: u32) -> u32 {
 /// ExtiEnter to ExtiLeave, or to a second block's test), at `per_us` core cycles a microsecond
 /// (the clock tree's: board console::CORE_HZ, SYSCLK the HSI undivided), rounded to the nearest
 /// us. A span of 0 cycles cannot be an entry (its handlers take hundreds): the counter is off,
-/// stopped or reset (TRCENA cleared, a debugger, a DWT reset), so it is taken as the cap, the
-/// vector's worst case, never as no time (the edges after it shed until the bucket drains); the
-/// board flags it once. Fail-safe and the same unit as TIM6's us (gate on the DWT step).
+/// stopped or reset (TRCENA cleared, a debugger, a DWT reset), so it is taken as the bucket full
+/// (u32::MAX), never as no time: every edge after it is shed, counted lost (spec 9686ae02, A3.10:
+/// DDC0 stops until a reset with its losses in rx_lost; the board keeps the bucket full while the
+/// stop is latched and raises INTERNAL_ERROR dl1-cycle-counter). Fail-safe; otherwise the same
+/// unit as TIM6's us (gate on the DWT step).
 pub const fn drdy_cycles_us(cycles: u32, per_us: u32) -> u32 {
-    if cycles == 0 { DRDY_VECTOR_CAP_US } else { cycles.saturating_add(per_us / 2) / per_us }
+    if cycles == 0 { u32::MAX } else { cycles.saturating_add(per_us / 2) / per_us }
 }
 
 /// At EXTI15_10's leave (board rx.rs dl1_leave, from ExtiLeave): the entry's whole time `spent_us`
@@ -907,7 +909,7 @@ mod dl1_tests {
     #[test]
     fn the_vectors_time_from_the_cycle_counter_is_fail_safe_rounded_and_wraps() {
         const PER_US: u32 = 64;
-        assert_eq!(drdy_cycles_us(0, PER_US), DRDY_VECTOR_CAP_US, "a stopped counter: the cap, not 0");
+        assert_eq!(drdy_cycles_us(0, PER_US), u32::MAX, "a stopped counter: the bucket full, not 0");
         let (ok, ..) = drdy_admit(9, 9, 0, drdy_leave(9, 9, 0, 0, drdy_cycles_us(0, PER_US)).2);
         assert!(!ok, "after a stopped span the next edge is shed, as at the cap");
         assert_eq!((drdy_cycles_us(1, PER_US), drdy_cycles_us(31, PER_US), drdy_cycles_us(32, PER_US), drdy_cycles_us(64, PER_US), drdy_cycles_us(705, PER_US)), (0, 0, 1, 1, 11));
@@ -921,6 +923,42 @@ mod dl1_tests {
                 assert_eq!(at.wrapping_add(k).wrapping_sub(at), k, "a span of {k} cycles from {at}");
             }
         }
+    }
+
+    /// Spec 9686ae02 (A3.10, T-A3-83) on the CYCCNT form: a stopped time base latches. A 0-cycle
+    /// span fills the bucket; every edge after it is shed, also once spans read true again (the
+    /// board holds the bucket full each second while the stop is latched), until a reset, which
+    /// starts from an empty bucket; a stop that persists is found again at its first span.
+    #[test]
+    fn a_stopped_time_base_sheds_every_edge_until_a_reset_and_is_found_again_after_it() {
+        const PER_US: u32 = 64;
+        let (mut slice, mut svc, mut busy) = (10u32, 0u32, 0u32);
+        // Normal: admitted.
+        let (ok, s, v, b) = drdy_admit(10, slice, svc, busy);
+        assert!(ok);
+        (slice, svc, busy) = drdy_leave(10, s, v, b, drdy_cycles_us(700, PER_US));
+        // The stop: one 0-cycle span.
+        (slice, svc, busy) = drdy_leave(10, slice, svc, busy, drdy_cycles_us(0, PER_US));
+        assert_eq!(busy, u32::MAX);
+        let mut shed = 0;
+        for k in 0..10_000u32 {
+            let now = 11 + k / 48;
+            // The board's 1 s hold (rx::dl1_report) keeps it full; spans read true again from the
+            // 100th edge on.
+            if k % 48_000 == 0 {
+                busy = u32::MAX;
+            }
+            let (ok, s, v, b) = drdy_admit(now, slice, svc, busy);
+            shed += !ok as u32;
+            let cycles = if k < 100 { 0 } else { 700 };
+            (slice, svc, busy) = drdy_leave(now, s, v, b, drdy_cycles_us(cycles, PER_US));
+        }
+        assert_eq!(shed, 10_000, "every edge shed until a reset, the counter running again or not");
+        // A reset: empty again, admitted; a stop that persists is found at its first span.
+        let (ok, s, v, b) = drdy_admit(0, 0, 0, 0);
+        assert!(ok, "after a reset: served");
+        let (_, _, b) = drdy_leave(0, s, v, b, drdy_cycles_us(0, PER_US));
+        assert_eq!(b, u32::MAX, "found again after the start");
     }
 
     /// The DWT step's differential test (gate's (1)): 040ac513's accounting timed on TIM6 and this

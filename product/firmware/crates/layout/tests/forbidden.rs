@@ -3268,7 +3268,15 @@ fn the_drdy_vector_keeps_to_its_budget_per_millisecond_counted_from_exti_enter_t
     // once and logged by the net task.
     assert_eq!(fn_body(&rx, "fndl1_cycles_us(cycles:u32)->u32{"), "{ifcycles==0{DL1_CLOCK_STOPPED.store(true,Ordering::Relaxed);}g7250_safety::fpga_gate::drdy_cycles_us(cycles,DL1_CYCLES_PER_US)}");
     assert!(rx.contains("constDL1_CYCLES_PER_US:u32=g7250_board::console::CORE_HZ/1_000_000;const_:()=assert!(DL1_CYCLES_PER_US*1_000_000==g7250_board::console::CORE_HZ&&DL1_CYCLES_PER_US!=0);"), "the unit from the clock tree's constant, checked at compile time");
-    assert!(fn_body(&rx, "pubfndl1_report(){").contains("ifDL1_CLOCK_STOPPED.load(Ordering::Relaxed)&&!SAID.swap(true,Ordering::Relaxed){g7250_board::console::write_bytes(b\"dl1:cyclecounterstopped\\r\\n\");}"), "a stopped counter said once a power-on");
+    assert_eq!(fn_body(&rx, "pubfndl1_report(){"), "{ifDL1_CLOCK_STOPPED.load(Ordering::Relaxed){DL1_BUSY_US.store(u32::MAX,Ordering::Relaxed);crate::fault::raise_internal(g7250_safety::fault::internal::DL1_CYCLE_COUNTER);}}", "a stopped time base: INTERNAL_ERROR dl1-cycle-counter (latched, once) and the bucket held full until a reset (spec 9686ae02, A3.10)");
+    assert!(!rx.contains("DL1_CLOCK_STOPPED.store(false"), "the stop latched until a reset");
+    // No code stops CYCCNT: DWT_CTRL and DEMCR written only by flash::cycle_counter_on (a debug
+    // probe writing them stops DDC0 by design, spec 9686ae02).
+    for (f, code) in code_lines() {
+        if code.contains("DWT_CTRLas*mut") || code.contains("DEMCRas*mut") {
+            assert!(f.ends_with("board/common/src/flash.rs"), "{}: only cycle_counter_on writes DWT_CTRL or DEMCR: {code}", f.display());
+        }
+    }
     assert!(board_code("app/src/main.rs").contains("wakes::roll();rx::dl1_report();"), "looked at once a second, after the roll");
     // The service's time from 0 in each slice; the vector's carried over slices, less the cap for
     // each (a leaky bucket), at the admit and the leave alike; serve while both are under theirs.
@@ -3283,7 +3291,7 @@ fn the_drdy_vector_keeps_to_its_budget_per_millisecond_counted_from_exti_enter_t
     assert!(!h.contains("Instant") && !h.contains("crate::now"), "the budget on TIM6 and the backstop's counter only");
     assert!(!rx.contains("fndl1_enter(") && !rx.contains("DL1_T0"), "no TIM6 time of the vector's own: its span is on the cycle counter, the slices alone on TIM6's 1 ms");
     assert_eq!(fn_body(&rx, "pubfndl1_leave(cycles:u32){"), "{letkept=DL1_SLICE.load(Ordering::Relaxed);let(slice,svc,busy)=g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(),kept,DL1_SVC_US.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed),dl1_cycles_us(cycles));ifslice!=kept{DL1_SLICE.store(slice,Ordering::Relaxed);DL1_SVC_US.store(svc,Ordering::Relaxed);}DL1_BUSY_US.store(busy,Ordering::Relaxed);}", "the slice from the backstop's counter at the leave; the entry's time from ExtiLeave's cycles");
-    assert_eq!((rx.matches("DL1_BUSY_US.store(").count(), rx.matches("DL1_SVC_US.store(").count(), rx.matches("DL1_SLICE.store(").count()), (2, 3, 2));
+    assert_eq!((rx.matches("DL1_BUSY_US.store(").count(), rx.matches("DL1_SVC_US.store(").count(), rx.matches("DL1_SLICE.store(").count()), (3, 3, 2), "the admit, the leave and the latched stop store the bucket");
     assert_eq!(rx.matches("DL1_CLOCK_STOPPED.store(").count(), 1);
     // ExtiEnter and ExtiLeave: the vector's first and last handlers, each calling its end once.
     let net = board_code("app/src/net.rs");
