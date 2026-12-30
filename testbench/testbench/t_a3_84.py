@@ -12,11 +12,15 @@ first; LIMIT_STATUS bit 16 + 9 set either way, and with reason 4 also 16 + 2 and
 LIMIT_STATUS bit 16 + 5 set, bit 16 + 9 clear.
 (d) tx bit 4 = 0 (a locked model), values unknown for want of calibration only: no trip (LIMIT_STATUS bits 16 and up
 clear, no fault).
-(e) keyed, ADC1 failed with a P-SEN-2 listing only the second reader's PA temperature sensor 1: RF off within 10 ms,
-reason 4 with LIMIT_SENSOR required (reason 5 fails), bit 16 + 9, no SENSOR_IMPLAUSIBLE and no fault; the next PTT
+(e) keyed, ADC1 failed with a P-SEN-2 listing only the second reader's PA temperature sensor 1 (the model's second
+reader is a model construct, not the board's layout; a real second reader would come through the HIS and the gate):
+RF off within 10 ms, reason 4 with LIMIT_SENSOR required (reason 5 fails), bit 16 + 9, no SENSOR_IMPLAUSIBLE and no fault; the next PTT
 edge refused while it stays failed; once it reads again, either form (a new edge keys with no reset, or every key
 refused until a reset), and no refusal latched: the PTT held through the failure does not key by itself.
-One model gives (a) to (c) and (e) (unlocked) or (d) (locked); the other is a part.
+(f) keyed, the forward-power value alone unknown (sensor.set null), before P-SEN-2's detection time: RF off within
+10 ms, reason 4 with limit id 2, 4 or 10, any of them, LIMIT_STATUS bits 18, 20 and 26 set and bit 25 clear (spec
+edb77ad1; gate reviews 590 N1, 591 N1).
+One model gives (a) to (c), (e) and (f) (unlocked) or (d) (locked); the other is a part.
 MIT, Copyright (c) 2026 Joeri Van Dooren (Guru-RF) and ON8ST."""
 from __future__ import annotations
 
@@ -58,6 +62,18 @@ def supply_point(ts: int | None, ls: int | None) -> tuple[bool, str]:
     b = bits(ls, (LIMIT_SUPPLY, LIMIT_SENSOR))
     ok = ts is not None and not ts & 1 and ts >> 16 & 0xFF == UNKEY_LIMIT and ts >> 24 & 0xFF == LIMIT_SUPPLY \
         and b[LIMIT_SUPPLY] == 1 and b[LIMIT_SENSOR] == 0
+    return ok, f"TX_STATE {None if ts is None else hex(ts)}; LIMIT_STATUS {None if ls is None else hex(ls)}, bits 16+n {b}"
+
+
+FWD_ROWS = (2, 4, 10)  # (f): the rows forward power feeds, SWR, forward power, RF while not keyed
+
+
+def fwd_point(ts: int | None, ls: int | None) -> tuple[bool, str]:
+    """(f): reason 4 with any one of the ids forward power feeds (2, 4, 10), bits 16 + 2, + 4 and + 10 set, 16 + 9
+    clear."""
+    b = bits(ls, FWD_ROWS + (LIMIT_SENSOR,))
+    ok = ts is not None and not ts & 1 and ts >> 16 & 0xFF == UNKEY_LIMIT and ts >> 24 & 0xFF in FWD_ROWS \
+        and all(b[n] == 1 for n in FWD_ROWS) and b[LIMIT_SENSOR] == 0
     return ok, f"TX_STATE {None if ts is None else hex(ts)}; LIMIT_STATUS {None if ls is None else hex(ls)}, bits 16+n {b}"
 
 
@@ -169,6 +185,22 @@ def case_c(ctx) -> None:
             k.close()
 
 
+def case_f(ctx) -> None:
+    from .t_m3_faults import sensors
+    with Host(ctx.net) as h:
+        k = Keyed(ctx, h)
+        try:
+            t = (ctx.fixture("sensor.set", name="fwd_power_mw", value=None) or {}).get("t_us")  # forward alone unknown
+            k.o.idle(0.05)
+            ctx.check("(f) RF off within 10 ms of the forward power's value unknown", *off_point(t, k.events()))
+            ok, d = fwd_point(k.ts(), k.ls())
+            ctx.check("(f) the forward-power value alone unknown: reason 4 with id 2, 4 or 10, bits 18, 20 and 26 set, "
+                      "bit 25 clear", ok, d)
+        finally:
+            sensors(ctx, fwd_power_mw=0)
+            k.close()
+
+
 def case_e(ctx) -> None:
     from .t_m3_faults import state
     ctx.fixture("sen2.set", entries=SECOND_READER_ONLY)
@@ -228,13 +260,13 @@ def t_a3_84(ctx: Ctx) -> None:
     fresh(ctx)
     try:
         if bit4 == 1:
-            for case in (case_a, case_b, case_c, case_e):
+            for case in (case_a, case_b, case_c, case_e, case_f):
                 case(ctx)
                 leave(ctx)  # a class 2 fault of (a) or (b) ends with a power cycle, not carried into the next case
             ctx.part("(d) tx bit 4 = 0, values unknown for want of calibration only: run on a locked model too")
         else:
             case_d(ctx)
-            ctx.part("(a) to (c) and (e): run on an unlocked model too (simulated calibration set, tx bit 4 = 1)")
+            ctx.part("(a) to (c), (e) and (f): run on an unlocked model too (simulated calibration set, tx bit 4 = 1)")
     finally:
         try:
             fail_reader(ctx, False)

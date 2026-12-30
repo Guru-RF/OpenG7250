@@ -2377,7 +2377,8 @@ impl Radio {
             }
         }
         // T-A3-84 (e): the model's second reader reads PA temperature sensors 1-3 (kind 2, index 1-3) with sensor 0's
-        // word; it does not fail, so they are judged on their range only
+        // word; it does not fail, so they are judged on their range only. The second reader is a model construct,
+        // not the board's layout (a real second reader would come through the HIS and the gate)
         let w2 = crate::safety::raw_of("pa_temp_mc", sens.pa_temp_mc as i64);
         for e in list.iter().filter(|e| second(e)) {
             if w2 < e.low || w2 > e.high {

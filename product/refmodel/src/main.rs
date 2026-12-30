@@ -508,7 +508,8 @@ fn control_op(r: &mut Radio, line: &str, now: u64) -> String {
         "sensor.reader" => {
             // model only (T-A3-84): {failed: true} fails the sensor reader ADC1 ([HIS] HIS 85: forward, reflected, PA
             // temperature, supply, current), detected at once (spec 32b32083); {failed: false} it reads again. The
-            // model's second reader (PA temperature sensors 1-3) does not fail
+            // model's second reader (PA temperature sensors 1-3; a model construct, not the board's layout) does not
+            // fail
             let failed = match args.get("failed") {
                 Some(J::Bool(b)) => *b,
                 _ => return err("sensor.reader: failed must be true or false"),

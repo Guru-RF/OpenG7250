@@ -49,8 +49,9 @@ pub const LIMIT_SENSOR: u8 = 9;
 
 /// The rows that cannot be read (bit n: limit id n) and the one limit id to unkey with: a failed reader ADC1 makes
 /// every row it serves unreadable (SWR, PA temperature, forward power, supply voltage, current, RF while not keyed,
-/// [HIS] HIS 85) and unkeys with LIMIT_SENSOR, its bit included; else each missing sensor's rows, the lowest id first
-/// (the model's choice of the one id for a single unknown value). None: every input reads.
+/// [HIS] HIS 85) and unkeys with LIMIT_SENSOR, its bit included; else each missing sensor's rows, every fed row's bit
+/// set, unkeying with the lowest id (spec edb77ad1: any one fed row's id; the lowest is the model's choice). None:
+/// every input reads.
 pub fn unreadable(s: &Sensors) -> Option<(u8, u32)> {
     if s.reader_failed {
         let rows = ROWS_OF.iter().flat_map(|r| r.iter()).fold(1u32 << LIMIT_SENSOR, |m, &n| m | 1 << n);
@@ -128,7 +129,8 @@ pub struct Sensors {
     pub while_keyed: u32,
     /// The model's sensor reader ADC1 failed (fixture sensor.reader; spec 32b32083): every sensor of SENSORS reads
     /// as missing while it stays failed ([HIS] HIS 85: ADC1 serves forward, reflected, PA temperature, supply and
-    /// current). The model's second reader (PA temperature sensors 1-3, kind 2 index 1-3) does not fail.
+    /// current). The model's second reader (PA temperature sensors 1-3, kind 2 index 1-3) does not fail; it is a
+    /// model construct, not the board's layout (a real second reader would come through the HIS and the gate).
     pub reader_failed: bool,
 }
 

@@ -863,3 +863,22 @@ fn a_failed_reader_none_of_whose_sensors_is_listed_trips_alone_t_a3_84_e() {
     b.ptt(true);
     assert!(b.r.tx.keyed, "the model's form: a new PTT edge keys once the reader reads, no reset");
 }
+
+#[test]
+fn the_forward_value_alone_unknown_unkeys_with_a_fed_rows_id_t_a3_84_f() {
+    // (f), spec edb77ad1: keyed, forward power alone unknown: reason 4 with 2, 4 or 10 (the model: the lowest, 2),
+    // LIMIT_STATUS bits 18, 20 and 26 set, 25 clear
+    let mut b = B::armed();
+    b.ptt(true);
+    b.set("fwd_power_mw", None);
+    b.at(2 * MS);
+    assert!(!b.r.tx.keyed);
+    let ts = b.reg(reg::TX_STATE);
+    assert_eq!(ts >> 16 & 0xFF, unkey::LIMIT as u32);
+    assert!([2u32, 4, 10].contains(&(ts >> 24)), "a fed row's id");
+    let ls = b.reg(reg::LIMIT_STATUS);
+    for n in [2u32, 4, 10] {
+        assert_eq!(ls >> (16 + n) & 1, 1, "bit 16 + {n}");
+    }
+    assert_eq!(ls >> (16 + 9) & 1, 0, "LIMIT_SENSOR clear");
+}

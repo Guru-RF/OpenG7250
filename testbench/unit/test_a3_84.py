@@ -36,6 +36,16 @@ class Points(unittest.TestCase):
         self.assertFalse(A.supply_point(ts, 0)[0], "bit 16 + 5 clear")
         self.assertFalse(A.supply_point(SENSOR_TS, ls_of(5))[0], "LIMIT_SENSOR, not id 5")
 
+    def test_fwd_alone(self):
+        """(f), spec edb77ad1: reason 4 with any of 2, 4 or 10; bits 18, 20, 26 set; 25 clear."""
+        for lid in A.FWD_ROWS:
+            self.assertTrue(A.fwd_point((lid << 24) | (A.UNKEY_LIMIT << 16), ls_of(2, 4, 10))[0], lid)
+        ts = (2 << 24) | (A.UNKEY_LIMIT << 16)
+        self.assertFalse(A.fwd_point(ts, ls_of(2, 4))[0], "bit 26 clear")
+        self.assertFalse(A.fwd_point(ts, ls_of(2, 4, 10, 9))[0], "bit 25 set")
+        self.assertFalse(A.fwd_point((5 << 24) | (A.UNKEY_LIMIT << 16), ls_of(2, 4, 10))[0], "id 5")
+        self.assertFalse(A.fwd_point(A.UNKEY_FAULT << 16, ls_of(2, 4, 10))[0], "reason 5")
+
     def test_off(self):
         ev = [{"kind": "rf", "t_us": 900, "value": 0}, {"kind": "rf", "t_us": 5_000, "value": 1},
               {"kind": "rf", "t_us": 11_000, "value": 0}]
@@ -52,7 +62,7 @@ class Row(unittest.TestCase):
 
     def run_(self, bit4):
         c, got = self.ctx(), []
-        names = ("case_a", "case_b", "case_c", "case_e", "case_d")
+        names = ("case_a", "case_b", "case_c", "case_e", "case_f", "case_d")
         with mock.patch.object(A, "Host", lambda net: mock.MagicMock()), \
                 mock.patch("testbench.t_mgmt.tx_bit4", lambda h: bit4), \
                 mock.patch("testbench.t_m3_faults.fresh", lambda c_: got.append("fresh")), \
@@ -65,7 +75,7 @@ class Row(unittest.TestCase):
     def test_unlocked_runs_a_b_c_e(self):
         c, got = self.run_(1)
         cases = [g for g in got if isinstance(g, str) and g.startswith("case_")]
-        self.assertEqual(cases, ["case_a", "case_b", "case_c", "case_e"])
+        self.assertEqual(cases, ["case_a", "case_b", "case_c", "case_e", "case_f"])
         self.assertTrue(any("(d)" in p for p in c.parts))
         self.assertEqual(got[-1], "leave")
         self.assertIn(("sen2.set", {"entries": None}), got, "the simulated P-SEN-2 restored")
@@ -74,7 +84,7 @@ class Row(unittest.TestCase):
     def test_locked_runs_d(self):
         c, got = self.run_(0)
         self.assertEqual([g for g in got if isinstance(g, str) and g.startswith("case_")], ["case_d"])
-        self.assertTrue(any("(a) to (c) and (e)" in p for p in c.parts))
+        self.assertTrue(any("(a) to (c), (e) and (f)" in p for p in c.parts))
 
     def test_registered(self):
         self.assertIs(core.REGISTRY.get("T-A3-84"), A.t_a3_84)
