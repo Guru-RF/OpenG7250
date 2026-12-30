@@ -7,7 +7,12 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
-- Table A3-2 "Sensor plausibility", A3.9a item 1b, T-A3-66 (draft, held): a failure of the sensor
+- Above Table A3-2, gate review 573 N1: while armed or keyed, a row whose input cannot be read
+  (its reader failed, or its value unknown for a reason other than the build not being calibrated)
+  acts as tripped (`UNKEY`, the next key refused), whether or not P-SEN-2 lists that sensor, so a
+  set whose P-SEN-2 leaves forward and reflected power out cannot let a failed reader turn the SWR
+  row off; a row whose input the hardware does not have is not judged.
+- Table A3-2 "Sensor plausibility", A3.9a item 1b, T-A3-66 (gate review 573): a failure of the sensor
   reader itself that the firmware detects (an ADC conversion that does not end) makes every listed
   sensor that reader serves missing at once, from that detection, not after P-SEN-2's detection
   time; `SENSOR_IMPLAUSIBLE` (9, class 2) within 10 ms of it, once `tx` bit 4 = 1; with `tx` bit 4

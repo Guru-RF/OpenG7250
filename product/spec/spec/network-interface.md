@@ -1574,6 +1574,14 @@ Each range is one `tx_band` entry of the record, in this order (B4.8). Both edge
 range. The maximum power per range is 100 W for SSB, CW and NFM and 25 W for AM [G7250-MAN];
 range 10 is pending hardware (P-PWR-2).
 
+An input that cannot be read (gate review 573 N1). While armed or keyed, a row of Table A3-2
+whose input cannot be read (its reader failed, or its value unknown for a reason other than the
+build not being calibrated) acts as tripped: `UNKEY` with that row's limit id, and the next key
+refused, not latched (A3.1a), while the input stays unreadable. This holds whether or not P-SEN-2
+lists that sensor, so a calibration set whose P-SEN-2 leaves a sensor out never turns its row off;
+the row "Sensor plausibility" judges in addition, for the sensors P-SEN-2 lists. A row whose input
+the hardware does not have (the current row's "if any"; record `telemetry`, B4.8) is not judged.
+
 Table A3-2 — TX limits (0007, Decision 4; open thresholds carry their HIS id; timing values from 0020 §29; reaction times 0022 §80)
 
 | Limit | Measured by | Threshold(s) | Action | Maximum time from threshold to action | Recovery |
