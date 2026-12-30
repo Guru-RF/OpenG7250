@@ -1971,14 +1971,14 @@ namespace Antmicro.Renode.Peripherals.SPI
         // ends the translation block at its address at each hit and costs host time there; no emulated time.
         //   "pcgap arm <hex addr> <from_us> <to_us|0 none> <keyed 0|1>", "pcgap clear", "pcgap read"
         private ulong pgAddr, pgFrom, pgTo, pgFirst, pgLast, pgCount, pgLongest, pgLongestFrom, pgOver2, pgOver5, pgOver19;
-        private bool pgArmed, pgKeyed, pgLastKeyed, pgLongestKeyed, pgHooked, pgEnded;
+        private bool pgArmed, pgKeyed, pgLastKeyed, pgLongestKeyed, pgHooked, pgEnded, pgCleared;
         private string PcGapCommand(string[] w)
         {
             if(w.Length == 2 && w[1] == "read") { lock(sync) return "ok " + PcGapRecord(); }
             if(w.Length == 2 && w[1] == "clear")
             {
                 string was;
-                lock(sync) { was = pgArmed ? (pgCount > 0 ? "running" : "armed") : "none"; pgArmed = false; }
+                lock(sync) { was = pgArmed ? (pgCount > 0 ? "running" : "armed") : "none"; if(pgArmed) pgCleared = true; pgArmed = false; }
                 PcGapUnhook();
                 return "ok " + was;
             }
@@ -2001,7 +2001,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 PcGapUnhook();
                 lock(sync)
                 {
-                    pgAddr = a & ~1UL; pgFrom = fr; pgTo = to; pgKeyed = w[5] == "1"; pgArmed = true; pgEnded = false;
+                    pgAddr = a & ~1UL; pgFrom = fr; pgTo = to; pgKeyed = w[5] == "1"; pgArmed = true; pgEnded = false; pgCleared = false;
                     pgFirst = pgLast = pgCount = pgLongest = pgLongestFrom = pgOver2 = pgOver5 = pgOver19 = 0;
                     pgLastKeyed = pgLongestKeyed = false;
                 }
@@ -2056,7 +2056,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         // under the lock
         private string PcGapRecord()
         {
-            string st = pgArmed ? (pgCount > 0 ? "running" : "armed") : (pgEnded ? "ended" : (pgCount > 0 ? "cleared" : "none"));
+            string st = pgArmed ? (pgCount > 0 ? "running" : "armed") : (pgEnded ? "ended" : (pgCleared ? "cleared" : "none"));
             Func<ulong, string> u = x => x.ToString(CultureInfo.InvariantCulture);
             return "{\"state\": \"" + st + "\", \"address\": \"0x" + pgAddr.ToString("X8") + "\", \"from_us\": " + u(pgFrom)
                 + ", \"until_us\": " + (pgTo == 0 ? "null" : u(pgTo)) + ", \"keyed\": " + (pgKeyed ? "true" : "false")
@@ -2067,7 +2067,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         }
         private void PcGapPowerOn()
         {
-            lock(sync) { pgArmed = false; pgEnded = false; pgCount = 0; }
+            lock(sync) { pgArmed = false; pgEnded = false; pgCleared = false; pgCount = 0; }
             PcGapUnhook();
         }
 

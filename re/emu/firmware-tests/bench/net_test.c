@@ -763,7 +763,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd' || data[1] == 'm' || data[1] == 'k')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd' || data[1] == 'm' || data[1] == 'k' || data[1] == 'v')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port
