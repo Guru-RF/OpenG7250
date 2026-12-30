@@ -4026,7 +4026,7 @@ fn busy_net_counts_the_passes_and_stays_under_a_second_p4_c() {
 fn the_load_line_follows_the_rolls_while_keyed_b() {
     let net = board_code("app/src/net.rs");
     assert_eq!(net.matches("letkeyed_due=keyed_lines.due(p2.transmitting(),crate::wakes::rolls());").count(), 1);
-    assert_eq!(net.matches("ifkeyed_due||g7250_radio::mgmt::load_report_due(last_load_ms,now_load,crate::rx::on()){last_load_ms=Some(now_load);keyed_lines.printed(p2.transmitting(),crate::wakes::rolls());load_line(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps,&server.stats);").count(), 1);
+    assert_eq!(net.matches("ifkeyed_due||g7250_radio::mgmt::load_report_due(last_load_ms,now_load,crate::rx::on()){last_load_ms=Some(now_load);keyed_lines.printed(p2.transmitting(),crate::wakes::rolls());server.stats.limits_gap_max_us=crate::telemetry::take_limits_gap_max_us()asu64;load_line(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps,&server.stats);").count(), 1);
     let wakes = board_code("app/src/wakes.rs");
     let roll = fn_body(&wakes, "pubfnroll(){");
     assert!(roll.ends_with("ROLLS.fetch_add(1,Relaxed);}"), "the count last, after the rates");
@@ -4056,6 +4056,23 @@ fn the_sample_missing_mask_is_all_or_nothing_c_n1() {
         }
     }
     assert_eq!(setters, 1, "Sample::missing set in one place");
+}
+
+/// The limits-gap measure (gate on the net-task sections): limits_step's first statements take
+/// the step's time on the backstop's TIM6 clock (not embassy's time, not the DWT counter) for
+/// armed or keyed steps; the maximum is taken, and so reset, only right before the load line.
+#[test]
+fn the_limits_gap_is_stamped_first_in_limits_step_on_the_backstop_clock_and_reset_at_each_line() {
+    let t = board_code("app/src/telemetry.rs");
+    assert_eq!(t.matches("#[inline(never)]pubfnlimits_step(").count(), 1, "out of line: the symbol every step passes, emu's probe point (gate 588 N1)");
+    let body = fn_body(&t, "pubfnlimits_step(");
+    assert!(body.starts_with("{letlive=tx.state()!=g7250_safety::tx::ArmState::Disarmed||key.keyed_or_keying();LIMITS_GAP.lock(|g|g.borrow_mut().step(crate::backstop::now_us(),live));"), "first in limits_step: {}", &body[..body.len().min(200)]);
+    assert_eq!(t.matches("LIMITS_GAP.lock(").count(), 2, "the step and the take only");
+    let net = board_code("app/src/net.rs");
+    assert_eq!(net.matches("crate::telemetry::take_limits_gap_max_us()").count(), 1);
+    assert!(net.contains("server.stats.limits_gap_max_us=crate::telemetry::take_limits_gap_max_us()asu64;load_line(&mutchip,p2,&mutrx,&mutheld,&muthp_rx,&mutsteps,&server.stats);"), "taken right before the line");
+    let b = board_code("app/src/backstop.rs");
+    assert_eq!(fn_body(&b, "pubfnnow_us()->u32{"), "{letms=COUNTER.load(Relaxed);letus=tim6_us();letagain=COUNTER.load(Relaxed);let(ms,us)=ifagain==ms{(ms,us)}else{(again,tim6_us())};ms.wrapping_mul(1_000).wrapping_add(us.min(999))}");
 }
 
 /// Gate on the net-task sections (30 Dec): a management request's handling has tick points

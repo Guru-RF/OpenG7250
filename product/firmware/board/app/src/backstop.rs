@@ -58,6 +58,21 @@ pub fn counter() -> u32 {
     COUNTER.load(Relaxed)
 }
 
+/// The backstop's clock in us (wrapping u32, 71.6 min): COUNTER's ms and TIM6's us inside the ms,
+/// TIM6 read again if the ms stepped between the two reads. TIM6's interrupt is at priority 0, so the
+/// DRDY load cannot hold it off, and it does not use the DWT counter (the limits-gap measure,
+/// telemetry.rs). Inside a masked section the ms does not step and the reading can lag by up to
+/// that section; limits_step runs unmasked.
+pub fn now_us() -> u32 {
+    let ms = COUNTER.load(Relaxed);
+    let us = tim6_us();
+    let again = COUNTER.load(Relaxed);
+    // The ms stepped between the reads: TIM6 is read again inside the new ms (no loop: backstop.rs
+    // holds none; a second step within the few cycles of a read cannot come).
+    let (ms, us) = if again == ms { (ms, us) } else { (again, tim6_us()) };
+    ms.wrapping_mul(1_000).wrapping_add(us.min(999))
+}
+
 /// TIM6's counter, us inside the current millisecond (0 to 999; DL1).
 #[inline(always)]
 pub fn tim6_us() -> u32 {

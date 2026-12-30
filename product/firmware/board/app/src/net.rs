@@ -2663,6 +2663,8 @@ pub async fn run(pins: NetPins<'static>, id: Identity, mgmt: &'static mut crate:
                 if keyed_due || g7250_radio::mgmt::load_report_due(last_load_ms, now_load, crate::rx::on()) {
                     last_load_ms = Some(now_load);
                     keyed_lines.printed(p2.transmitting(), crate::wakes::rolls());
+                    // This line's period of the limits gap, then a new one (reset at each line).
+                    server.stats.limits_gap_max_us = crate::telemetry::take_limits_gap_max_us() as u64;
                     load_line(&mut chip, p2, &mut rx, &mut held, &mut hp_rx, &mut steps, &server.stats);
                     printed_steps = server.stats.steps;
                 }

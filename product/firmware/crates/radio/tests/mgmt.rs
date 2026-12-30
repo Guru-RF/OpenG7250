@@ -1797,6 +1797,7 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     s.stats.hp_gap_duc_max_us = u64::MAX;
     s.stats.chip_long_polls = u64::MAX;
     s.stats.spi_dma_stuck = u64::MAX;
+    s.stats.limits_gap_max_us = u64::MAX;
     // Under 1300 bytes of the console's 2048-byte ring (step_ticksnd_us and step_mghandle_us,
     // emu's T-B10-55 run on 1c2f46b2, took it past 1024; step_slot_us and step_catchup_us, emu's
     // prove55 53 ms busy pass, to 1116; the two 1027 gaps, openg7250's (A), to about 1190;
@@ -1811,13 +1812,14 @@ fn get_stats_lists_every_name_with_room_to_spare_and_the_load_line_has_the_rest(
     // about 1664: the bound raised to 1750; window_us, gate on emu's T-B10-58 run on 943d0290, to
     // about 1695: the bound raised to 1770; spi_dma_stuck, emu's b609d hang (openg7250's go), to
     // about 1730: the bound raised to 1800; drdy_shed_ps, DL1 (spec ba97dbad), to about 1765: the
-    // bound raised to 1830).
+    // bound raised to 1830; limits_gap_max_us, gate on the net-task sections, to about 1804,
+    // under it).
     let line = format!("net: {}", LoadReport(&s.stats));
     assert!(line.len() < 1830, "{}", line.len());
     // The net task's buffer for the line formatted in parts holds it (0152 (a); net.rs load_line).
     assert!(line.len() <= g7250_radio::mgmt::LOAD_LINE_MAX, "{}", line.len());
     assert!(line.len() > 1750, "the bound follows the line: {}", line.len());
-    assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615 spi_dma_stuck=18446744073709551615"));
+    assert!(line.ends_with(" hp_gap_max_us=18446744073709551615 hp_gap_beside_us=18446744073709551615 chip_long_polls=18446744073709551615 spi_dma_stuck=18446744073709551615 limits_gap_max_us=18446744073709551615"));
     assert!(line.contains(" step_slot_us=18446744073709551615 step_catchup_us=18446744073709551615 "));
 }
 
@@ -3833,7 +3835,7 @@ fn the_load_line_in_parts_is_the_same_bytes_as_the_whole_line_0152_a() {
     for (k, v) in st.pass_per_s.iter_mut().enumerate() {
         *v = 4000 + k as u64;
     }
-    (st.hp_gap_max_us, st.hp_gap_duc_max_us, st.chip_long_polls, st.spi_dma_stuck) = (5001, 5002, 5003, 5004);
+    (st.hp_gap_max_us, st.hp_gap_duc_max_us, st.chip_long_polls, st.spi_dma_stuck, st.limits_gap_max_us) = (5001, 5002, 5003, 5004, 5005);
     let parts = |st: &Stats, n: usize| {
         let mut line = String::from("net: ");
         let mut from = 0;
@@ -3849,7 +3851,7 @@ fn the_load_line_in_parts_is_the_same_bytes_as_the_whole_line_0152_a() {
     }
     // Each field once, in the order of the names, its own value.
     let mut at = 0;
-    let values = st.steps.iter().chain(&st.wakes_per_s).chain(&st.busy_us_per_s).chain(&st.pass_per_s).copied().chain([5001, 5002, 5003, 5004]);
+    let values = st.steps.iter().chain(&st.wakes_per_s).chain(&st.busy_us_per_s).chain(&st.pass_per_s).copied().chain([5001, 5002, 5003, 5004, 5005]);
     for (n, v) in STEP_NAMES.iter().chain(LOAD_NAMES.iter()).chain(PASS_NAMES.iter()).chain(LOAD_TAIL_NAMES.iter()).zip(values) {
         let f = format!(" {}={v}", String::from_utf8_lossy(n));
         let i = whole[at..].find(&f).unwrap_or_else(|| panic!("{f} after {at} in {whole}"));
@@ -3865,7 +3867,7 @@ fn the_load_line_in_parts_is_the_same_bytes_as_the_whole_line_0152_a() {
     assert_eq!(first, "load step_tick_us=1000");
     // At the line's longest, the board's part size into a buffer of LOAD_LINE_MAX bytes, as the
     // board's heapless::String: the whole line fits, no part is cut.
-    let max = Stats { steps: [u64::MAX; STEPS], wakes_per_s: [u64::MAX; g7250_radio::mgmt::LOADS], busy_us_per_s: [u64::MAX; g7250_radio::mgmt::LOADS], pass_per_s: [u64::MAX; PASSES], hp_gap_max_us: u64::MAX, hp_gap_duc_max_us: u64::MAX, chip_long_polls: u64::MAX, spi_dma_stuck: u64::MAX, ..Stats::default() };
+    let max = Stats { steps: [u64::MAX; STEPS], wakes_per_s: [u64::MAX; g7250_radio::mgmt::LOADS], busy_us_per_s: [u64::MAX; g7250_radio::mgmt::LOADS], pass_per_s: [u64::MAX; PASSES], hp_gap_max_us: u64::MAX, hp_gap_duc_max_us: u64::MAX, chip_long_polls: u64::MAX, spi_dma_stuck: u64::MAX, limits_gap_max_us: u64::MAX, ..Stats::default() };
     let line = parts(&max, LOAD_PART_FIELDS);
     assert_eq!(line, format!("net: {}", LoadReport(&max)));
     assert!(line.len() <= LOAD_LINE_MAX, "{} bytes", line.len());

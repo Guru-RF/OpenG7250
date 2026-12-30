@@ -59,6 +59,46 @@ pub fn first_of<T>(tries: u32, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     None
 }
 
+/// The longest gap between two limits steps while armed or keyed (gate on the net-task sections,
+/// 30 Dec): Table A3-2's rows act only at a step, so this gap, plus the step, is their reaction
+/// time. The board takes a step's time at board telemetry.rs limits_step's entry on the backstop's
+/// TIM6 clock (backstop::now_us, priority 0, which the DRDY load cannot hold off; a stopped DWT
+/// counter does not touch it) and prints the maximum on the net load line, where it is reset, so
+/// each line shows its own period's. Unarmed and unkeyed the tick may sleep up to the idle bound:
+/// those gaps are not counted, nor a gap that starts before the arm or the key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LimitsGap {
+    /// The previous step's time while armed or keyed, us; `None` after a step that was neither.
+    last_us: Option<u32>,
+    max_us: u32,
+}
+
+impl LimitsGap {
+    pub const fn new() -> Self {
+        LimitsGap { last_us: None, max_us: 0 }
+    }
+
+    /// A limits step at `now_us` (a u32 us clock, wrapping); `live`: armed or keyed at this step.
+    pub fn step(&mut self, now_us: u32, live: bool) {
+        if live {
+            if let Some(last) = self.last_us {
+                let gap = now_us.wrapping_sub(last);
+                if gap > self.max_us {
+                    self.max_us = gap;
+                }
+            }
+            self.last_us = Some(now_us);
+        } else {
+            self.last_us = None;
+        }
+    }
+
+    /// The maximum since the last take, us, and a new period from now (the load line's field).
+    pub fn take(&mut self) -> u32 {
+        core::mem::take(&mut self.max_us)
+    }
+}
+
 pub mod pending {
     /// Record field `coupler` (P-SEN-1; B4.9; B9.3): 0, not reported.
     pub const COUPLER: u32 = 0;
@@ -797,6 +837,40 @@ mod tests {
         let with_fwd = SensorCal { fwd: Some(PowerLaw { c1_micro: 1, c2_micro: 1, n: 4095 }), ..SensorCal::PENDING };
         assert_eq!(limits_input_cal(Some(&r), &with_fwd, 5, false).0.missing, 0, "a reading, a law in force");
         assert_eq!(limits_input_cal(None, &with_fwd, 5, false).0.missing, m::ALL);
+    }
+
+    /// The limits-gap measure (gate on the net-task sections): armed or keyed gaps only, never
+    /// across an idle stretch or from before the arm; the clock's wrap; the reset at the disarm
+    /// and at each take (each load line its own period).
+    #[test]
+    fn the_limits_gap_counts_armed_or_keyed_gaps_only_and_restarts_at_each_line() {
+        let mut g = LimitsGap::new();
+        // Unarmed: an idle sleep of 100 ms between steps is no gap.
+        g.step(1_000, false);
+        g.step(101_000, false);
+        assert_eq!(g.take(), 0);
+        // Armed from 101_500: the first live step starts the count, no gap from the idle one.
+        g.step(101_500, true);
+        assert_eq!(g.take(), 0, "no gap from before the arm");
+        g.step(103_500, true);
+        g.step(105_100, true);
+        g.step(112_300, true);
+        assert_eq!(g.take(), 7_200, "the longest live gap");
+        assert_eq!(g.take(), 0, "reset at the take: the next line's period starts empty");
+        // The take does not forget the last step: the next gap counts from it.
+        g.step(114_300, true);
+        assert_eq!(g.take(), 2_000);
+        // The disarm: a step neither armed nor keyed ends the count; the next live step starts it.
+        g.step(116_300, false);
+        g.step(190_000, true);
+        assert_eq!(g.take(), 0, "no gap across the unarmed stretch");
+        g.step(192_000, true);
+        assert_eq!(g.take(), 2_000);
+        // The u32 us clock's wrap (71.6 min): the gap is the wrapping difference.
+        let mut g = LimitsGap::new();
+        g.step(u32::MAX - 999, true);
+        g.step(1_000, true);
+        assert_eq!(g.take(), 2_000, "across the wrap");
     }
 
     /// Gate's B: a conversion that fails once or twice is tried again and its word kept; only

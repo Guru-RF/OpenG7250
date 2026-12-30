@@ -262,6 +262,15 @@ fn publish(raw: Raw, now: u64) {
 // edge, 20 to 24 µs at every P2 tick (emu's trace on dc8b8d3c, PC in the PSen1 copies).
 static CAL: ThreadMutex<Option<g7250_radio::calset::PSen1>> = ThreadMutex::new(core::cell::RefCell::new(None));
 
+/// The longest gap between two limits steps while armed or keyed since the last load line
+/// (g7250_radio::telemetry::LimitsGap; gate on the net-task sections). Net task only.
+static LIMITS_GAP: ThreadMutex<g7250_radio::telemetry::LimitsGap> = ThreadMutex::new(core::cell::RefCell::new(g7250_radio::telemetry::LimitsGap::new()));
+
+/// The limits gap's maximum since the last call, us, and a new period (the load line's field).
+pub fn take_limits_gap_max_us() -> u32 {
+    LIMITS_GAP.lock(|g| g.borrow_mut().take())
+}
+
 /// The valid P-SEN-1 of the stored set (0095 point 6; calset::p_sen_1_of_set).
 pub fn set_p_sen_1(p: Option<g7250_radio::calset::PSen1>) {
     CAL.lock(|c| *c.borrow_mut() = p);
@@ -326,7 +335,13 @@ pub fn fwd_window<R>(f: impl FnOnce(&mut g7250_radio::fwd_window::FwdWindows) ->
 /// `iq_silent`: with DUC I&Q, the DUC has taken only zero samples in the last millisecond
 /// (DucFifo::silent_since), so RF is not commanded and "RF while not keyed" runs in that gap
 /// once it is longer than `t_blank` (A3.9a item 6; P-SEN-3).
+// Out of line on purpose (gate 588 N1): its symbol is the entry every limits step passes, the
+// one emu's probe times for the limits gap (the stamp's own point).
+#[inline(never)]
 pub fn limits_step(key: &mut g7250_safety::keypath::KeyPath, tx: &mut g7250_safety::tx::TxCore, now: u64, iq_silent: bool, rf: &mut impl g7250_safety::keypath::Keyer) -> (bool, g7250_radio::telemetry::Registers) {
+    // The step's time for the limits-gap measure, first, on the backstop's clock (armed or keyed).
+    let live = tx.state() != g7250_safety::tx::ArmState::Disarmed || key.keyed_or_keying();
+    LIMITS_GAP.lock(|g| g.borrow_mut().step(crate::backstop::now_us(), live));
     // The limits take a new reading at every safety tick (fresh); the registers keep the published
     // one at its 10 ms cadence (latest, B9.4), as before.
     let raw = fresh();

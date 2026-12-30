@@ -84,6 +84,10 @@ pub struct Stats {
     /// CsDevice): a transfer that never ended, taken as an SPI error instead of a hang (emu's
     /// b609d; openg7250's go). On the load line's end only, as `chip_long_polls`.
     pub spi_dma_stuck: u64,
+    /// The longest gap between two limits steps while armed or keyed since the last load line,
+    /// us (telemetry::LimitsGap; gate on the net-task sections). On the load line's end only, as
+    /// `limits_gap_max_us`; not in GET_STATS (Table M-6 at its cap).
+    pub limits_gap_max_us: u64,
     /// Datagrams not sent because the previous send on their socket was still in its ARP
     /// (dropped, not queued; 0054).
     pub net_send_dropped: u64,
@@ -350,13 +354,13 @@ impl core::fmt::Display for LoadReport<'_> {
 }
 
 /// The load line's `name=value` fields after "load": the step maxima, the per-second loads, the
-/// net loop's per-second figures, then the four counts of [`LOAD_TAIL_NAMES`].
+/// net loop's per-second figures, then the five counts of [`LOAD_TAIL_NAMES`].
 pub const LOAD_FIELDS: usize = STEPS + LOAD_NAMES.len() + PASSES + LOAD_TAIL_NAMES.len();
 
 /// The line's last four fields: the two 1027 gaps, each against its bound (2 ms; 10 ms beside a
 /// DUC stream); the CH394's long polls since start (P3; a count, not a rate); the kept SPI6
 /// transfers stopped at their bound since start (a count, not a rate).
-pub const LOAD_TAIL_NAMES: [&[u8]; 4] = [b"hp_gap_max_us", b"hp_gap_beside_us", b"chip_long_polls", b"spi_dma_stuck"];
+pub const LOAD_TAIL_NAMES: [&[u8]; 5] = [b"hp_gap_max_us", b"hp_gap_beside_us", b"chip_long_polls", b"spi_dma_stuck", b"limits_gap_max_us"];
 
 /// Fields per part when the net task formats the load line in parts with a check of 1027 and 1029
 /// between them, keyed beside a DUC stream (0152 (a); emu's count on 660a2a4e: a 1029 datagram
@@ -371,7 +375,7 @@ impl LoadReport<'_> {
     /// Field `i` of [`LOAD_FIELDS`]: its name and value.
     fn field(&self, i: usize) -> (&'static [u8], u64) {
         let s = self.0;
-        let tail = [s.hp_gap_max_us, s.hp_gap_duc_max_us, s.chip_long_polls, s.spi_dma_stuck];
+        let tail = [s.hp_gap_max_us, s.hp_gap_duc_max_us, s.chip_long_polls, s.spi_dma_stuck, s.limits_gap_max_us];
         let (l, p) = (STEPS + LOAD_NAMES.len(), STEPS + LOAD_NAMES.len() + PASSES);
         if i < STEPS {
             (STEP_NAMES[i], s.steps[i])
@@ -1069,6 +1073,7 @@ impl<W: logring::Words> Server<W> {
                     hp_gap_duc_max_us: 0,
                     chip_long_polls: 0,
                     spi_dma_stuck: 0,
+                    limits_gap_max_us: 0,
                     net_send_dropped: 0,
                     ll_unprobed: 0,
                     tx_check_first_us: 0,
