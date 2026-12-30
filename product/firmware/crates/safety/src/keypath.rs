@@ -2704,6 +2704,41 @@ mod tests {
         assert_eq!(rf.log.len(), 3, "nothing after");
     }
 
+    /// emu's KT 100 case (an unkey 99.3 ms after the image's read; gate: across the arrival's
+    /// phase within a ms tick, both bounds, KT 100 and 500). The board's clocks as they are: the
+    /// packet stamped with the floor ms of its read (net.rs read_1027, t.as_millis()), the tick
+    /// called with the floor ms of its own time (check_ticked's crate::now_ms()), ticks every
+    /// SAFETY_TICK_DUE_US (2 ms) at any phase, up to 5 ms apart. Real times in us: the unkey never
+    /// comes at or before KT after the read, and always by KT + 10 ms.
+    #[test]
+    fn keyed_timeout_never_before_kt_after_the_read_at_any_phase_and_by_kt_plus_10_ms() {
+        for kt in [100u32, 500] {
+            for read_phase_us in (0..1_000u64).step_by(37).chain([0, 1, 999]) {
+                for tick_phase_us in (0..2_000u64).step_by(113).chain([0, 999, 1_000, 1_999]) {
+                    for gap_us in [2_000u64, 2_500, 5_000] {
+                        let (mut tx, mut k, mut rf) = path();
+                        let read_us = 7_000_000 + read_phase_us;
+                        k.on_high_priority(ptt(true), read_us / 1_000, &mut tx, &ctx(), &mut rf);
+                        assert!(k.keyed().is_some());
+                        let mut t_us = read_us + tick_phase_us;
+                        let unkey_us = loop {
+                            k.tick(t_us / 1_000, kt, 300_000, &mut tx, &mut rf);
+                            if k.keyed().is_none() {
+                                break t_us;
+                            }
+                            t_us += gap_us;
+                            assert!(t_us < read_us + 2_000_000, "no unkey at all");
+                        };
+                        let after = unkey_us - read_us;
+                        assert!(after > kt as u64 * 1_000, "KT {kt}: unkey {after} us after the read (read phase {read_phase_us}, tick phase {tick_phase_us}, gap {gap_us})");
+                        assert!(after <= (kt as u64 + 10) * 1_000, "KT {kt}: unkey {after} us after the read, past KT + 10 ms");
+                        assert_eq!(k.tx_state() >> 16 & 0xFF, UnkeyReason::KeyedTimeout as u32);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn keyed_timeout_not_before_and_by_plus_10_ms() {
         let (mut tx, mut k, mut rf) = path();
