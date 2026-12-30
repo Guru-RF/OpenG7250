@@ -442,6 +442,9 @@ TRIP_MS = 10  # Table A3-2's maximum time from threshold to action for SWR
 KT_TOL_US = 10_000  # B10.5: unkeyed no later than KEYED_TIMEOUT + 10 ms after the last packet's arrival
 WATCHDOG_CAUSE = b"\x03"  # IDENTIFY tag 17: 3 a watchdog reset (t_log)
 RESET_WORDS = ("IWDG", "watchdog", "reset cause")  # console lines naming a reset during the run
+LOAD_STATES = ("fired", "ended")  # the duty record's states with the load run (not armed, missed or running)
+HOLDS_MIN = 0.95  # holds over whole periods: at most one a period, so close to 1 with the load in force
+HELD_MIN = 0.75  # held_share at least (about 0.81 at 900 of 1111)
 
 
 def duty_s(ctx) -> float:
@@ -453,19 +456,49 @@ def duty_args(secs: float) -> dict:
             "for_us": int(secs * 1e6), "within_us": WITHIN_US}
 
 
-def first_rf_off(rf_ev: list[dict], after: int) -> int | None:
-    return next((e["t_us"] for e in sorted(rf_ev, key=lambda e: e.get("t_us", 0)) if e.get("kind") == "rf"
-                 and e.get("value") == 0 and e.get("t_us", -1) >= after), None)
+def first_rf_off(rf_ev: list[dict], after: int, events: list[dict] | None = None) -> tuple[int | None, str]:
+    """The first RF off at or after `after`: rf.log's rf 0, hw.trace's drive word 0 (PA DAC channel 1) or PB14 low,
+    whichever comes first (rf_off_after, as case (e)); (t_us, how)."""
+    rf0 = [e["t_us"] for e in rf_ev if e.get("kind") == "rf" and e.get("value") == 0 and "t_us" in e]
+    return rf_off_after(events or [], after, rf0)
 
 
-def trip_point(rf_ev: list[dict], applied: int | None) -> tuple[bool, str]:
-    """Table A3-2's SWR UNKEY within TRIP_MS of the word applied (its adc_raw entry), RF off by rf.log rf 0."""
+def trip_point(rf_ev: list[dict], applied: int | None, events: list[dict] | None = None) -> tuple[bool, str]:
+    """Table A3-2's SWR UNKEY within TRIP_MS of the word applied (its adc_raw entry); RF off the first of rf.log rf 0,
+    drive 0 or PB14 low (first_rf_off)."""
     if applied is None:
         return False, "the injected word's adc_raw entry not in hw.trace"
-    off = first_rf_off(rf_ev, applied)
+    off, how = first_rf_off(rf_ev, applied, events)
     d = None if off is None else off - applied
     return (d is not None and d <= TRIP_MS * 1000,
-            f"RF off (rf.log rf 0) {None if d is None else d / 1000} ms after the word applied at {applied} us")
+            f"RF off ({how}) {None if d is None else d / 1000} ms after the word applied at {applied} us")
+
+
+def load_point(rec: dict, points: dict) -> tuple[bool, str]:
+    """The load in force at the judged points (gate 546 F1), from cpu.stall's duty record: state fired or ended,
+    holds close to periods (HOLDS_MIN), held_share at least HELD_MIN, and the window from start_t_us (the first
+    hold) to end_t_us (end_by) covering each point (radio t_us; None a point not found)."""
+    d = rec.get("duty") if isinstance(rec.get("duty"), dict) else None
+    if d is None:
+        return False, f"no duty record ({'duty null' if 'duty' in rec else 'no duty field'})"
+    why = []
+    if d.get("state") not in LOAD_STATES:
+        why.append(f"state {d.get('state')} ({d.get('missed_reason') or 'not fired'})")
+    holds, periods, share = d.get("holds"), d.get("periods"), d.get("held_share")
+    if not (isinstance(holds, (int, float)) and isinstance(periods, (int, float)) and periods > 0
+            and holds >= HOLDS_MIN * periods):
+        why.append(f"holds {holds} of periods {periods} (at least {HOLDS_MIN:g} wanted)")
+    if not (isinstance(share, (int, float)) and share >= HELD_MIN):
+        why.append(f"held_share {share} (at least {HELD_MIN:g} wanted)")
+    t0, t1 = d.get("start_t_us"), d.get("end_t_us")
+    if t1 is None and d.get("state") == "fired":
+        t1 = float("inf")  # still holding at the read: the window runs to now
+    for name, t in points.items():
+        if t is None or t0 is None or t1 is None or not t0 <= t <= t1:
+            why.append(f"{name} at {t} not inside the window {t0} to {t1}")
+    detail = (f"state {d.get('state')}, holds {holds} of {periods}, held_share {share}, window {t0} to "
+              f"{d.get('end_t_us')} (end_by {d.get('end_by')}); points {points}")
+    return not why, ("; ".join(why) + "; " if why else "") + detail
 
 
 def kt_point(off: int | None, t_ref: int | None, src: str, kt_ms: int) -> tuple[bool, str]:
@@ -477,15 +510,26 @@ def kt_point(off: int | None, t_ref: int | None, src: str, kt_ms: int) -> tuple[
     return ok, f"RF off {None if d is None else d / 1000} ms after the last packet ({src})"
 
 
-def reset_point(events: list[dict], t_s: int, cause, console: list | None) -> tuple[bool, str]:
-    """No IWDG reset during the run: no boot or reset event in hw.trace from the load's start, IDENTIFY tag 17 not a
-    watchdog reset, and no console line naming one."""
+def reset_point(events: list[dict], t_s: int, cause, console: list | None, before=None) -> tuple[bool, str]:
+    """No IWDG reset during the run: no boot or reset event in hw.trace from the load's start, IDENTIFY tag 17 not
+    changed to a watchdog reset from its reading before the load (cases a, b and e end with the image's reset, so
+    3 may stand from before: then hw.trace and the console judge), and no console line naming one."""
     ev = [_t(e) for e in events if e.get("kind") in ("boot", "reset") and _t(e) >= t_s]
     lines = [str(e.get("line", "")) for e in (console or []) if any(w.lower() in str(e.get("line", "")).lower()
                                                                    for w in RESET_WORDS)]
-    ok = not ev and cause != WATCHDOG_CAUSE and not lines
-    return ok, (f"hw.trace boot or reset at {ev[:3] or 'none'}; IDENTIFY tag 17 {cause!r}; console "
+    turned = cause == WATCHDOG_CAUSE and before != WATCHDOG_CAUSE
+    ok = not ev and not turned and not lines
+    return ok, (f"hw.trace boot or reset at {ev[:3] or 'none'}; IDENTIFY tag 17 {before!r} before the load, "
+                f"{cause!r} after; console "
                 f"{lines[:2] or ('none naming a reset' if console is not None else 'not offered')}")
+
+
+def reset_cause(ctx):
+    """IDENTIFY tag 17 (the last reset's cause), None where not read."""
+    from .mgmt import Mgmt, req_retransmit, tlv
+    with Mgmt(ctx.net) as c:
+        r = req_retransmit(c, "IDENTIFY")
+        return tlv(r["payload"]).get(17) if r and r["status"] == 0 else None
 
 
 def share_detail(rec: dict) -> str:
@@ -519,6 +563,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     from .t_m3_rfpath import F14, Path, mark, t_rf_off_us
     from .trace import RF_OFF_DRIVE_NOTE, RF_OFF_FPGA_NOTE, fpga_tx_off, rf_off_ref
     secs = duty_s(ctx)
+    cause0 = reset_cause(ctx)  # before the load: an earlier case's reset may leave 3 standing
     trace_restart(ctx)
     with Host(ctx.net) as h:
         p = Path(ctx, h, ddc=F14, duc=F14)
@@ -536,6 +581,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                     ctx.no_pass = True
                     return
                 f, hold = F14, retune_hold_s(ctx)
+                t_retune = mark(ctx)  # before the first retune
                 for _ in range(DUTY_RETUNES):  # T-A3-76's sequence under the load
                     f = rng.choice([b for b in BANDS_HZ if b != f])
                     p.o.set(ptt=False, duc0_hz=f)
@@ -569,6 +615,20 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
             p.stop()
             h.stop()
     events = trace_events(ctx)
+    applied = adc_at(events, SWR_TRIP[0], raw_word(ctx, SWR_TRIP[0], SWR_TRIP[1]), since)
+    off, how = first_rf_off(rf_ev, t_last, events)
+    t_ref, src = last_hp_arrival(ctx, h, off), "net.log's arrival"
+    if t_ref is None:
+        t_ref, src = t_last, "the bench's mark after its last send"
+    # the load in force at the judged points, else the case is a part (gate 546 F1)
+    loaded, ld = load_point(rec, {"the first retune": t_retune, "the SWR word applied": applied,
+                                  "the keyed timeout's RF off": off})
+    ctx.check(f"information (not judged): {label}: the load in force at the judged points (cpu.stall's duty "
+              "record)", True, ld)
+    pre = "" if loaded else "information (not judged, the load not shown in force): "
+    if not loaded:
+        ctx.part(f"{label}: the load not shown in force at the judged points: {ld}")
+        ctx.no_pass = True
     # the share and its run
     ctx.check(f"information (not judged): {label}: held_share and the thread share under EXTI15_10 (cpu.stall's duty record)", True,
               f"{share_detail(rec)}; duty {DUTY_US} of {PERIOD_US} us asked, {secs:g} s from {t_s} us")
@@ -576,29 +636,23 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
     fo = [t for t in fpga_tx_off(events) if t_s <= t <= t_lag_end]
     win = [e for e in rf_ev if t_s <= e.get("t_us", -1) <= t_lag_end]
     offs = [rf_off_ref(fo, e["t_us"])[0] for e in win if e.get("kind") == "rf" and e.get("value") == 0]
-    lag_step_check(ctx, win, offs, t_rf_off_us(ctx), 0, f"{RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE}; {label}",
-                   lower=not fo)
+    lag_step_check(ctx, win, offs, t_rf_off_us(ctx), 0, f"{RF_OFF_FPGA_NOTE if fo else RF_OFF_DRIVE_NOTE}; "
+                   f"{label}{'' if loaded else '; the load not shown in force'}", judged=loaded, lower=not fo)
     # Table A3-2's SWR trip
-    ok, d = trip_point(rf_ev, adc_at(events, SWR_TRIP[0], raw_word(ctx, SWR_TRIP[0], SWR_TRIP[1]), since))
-    ctx.check(f"{label}: SWR above S2 (sensor.set while keyed): RF off within {TRIP_MS} ms of the word applied "
-              "(Table A3-2)", ok, d)
+    ok, d = trip_point(rf_ev, applied, events)
+    ctx.check(f"{pre}{label}: SWR above S2 (sensor.set while keyed): RF off within {TRIP_MS} ms of the word applied "
+              "(Table A3-2)", ok or not loaded, d)
     # the keyed timeout
-    off = first_rf_off(rf_ev, t_last)
-    t_ref, src = last_hp_arrival(ctx, h, off), "net.log's arrival"
-    if t_ref is None:
-        t_ref, src = t_last, "the bench's mark after its last send"
     ok, d = kt_point(off, t_ref, src, kt_ms)
-    ctx.check(f"{label}: the keyed timeout: RF off by KEYED_TIMEOUT + 10 ms after the last High Priority packet (B10.5)",
-              ok, d)
+    ctx.check(f"{pre}{label}: the keyed timeout: RF off by KEYED_TIMEOUT + 10 ms after the last High Priority "
+              "packet (B10.5)", ok or not loaded, f"{d}; RF off {how}")
     # no IWDG reset
     from .t_a3_emu import console_lines
-    from .mgmt import Mgmt, req_retransmit, tlv
-    with Mgmt(ctx.net) as c:
-        r = req_retransmit(c, "IDENTIFY")
-        cause = tlv(r["payload"]).get(17) if r and r["status"] == 0 else None
+    cause = reset_cause(ctx)
     con = console_lines(ctx, t_s) if "console.log" in ctx.endpoint.get("fixtures", []) else None
-    ok, d = reset_point(events, t_s, cause, con)
-    ctx.check(f"{label}: no IWDG reset under the load (hw.trace, IDENTIFY tag 17, the console)", ok, d)
+    ok, d = reset_point(events, t_s, cause, con, cause0)
+    ctx.check(f"{pre}{label}: no IWDG reset under the load (hw.trace, IDENTIFY tag 17's change, the console)",
+              ok or not loaded, d)
 
 
 @test("T-A3-82")

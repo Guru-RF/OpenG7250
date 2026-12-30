@@ -341,6 +341,42 @@ class DutyPoints(unittest.TestCase):
         self.assertFalse(S.reset_point([{"kind": "reset", "t_us": 200}], 100, b"\x02", None)[0])
         self.assertFalse(S.reset_point([], 100, b"\x03", None)[0], "a watchdog cause")
         self.assertFalse(S.reset_point([], 100, None, [{"line": "IWDG reset"}])[0])
+        self.assertTrue(S.reset_point([], 100, b"\x03", [], b"\x03")[0], "3 standing from an earlier case's reset")
+        self.assertFalse(S.reset_point([], 100, b"\x03", [], b"\x02")[0], "turned to 3 under the load")
+        self.assertFalse(S.reset_point([{"kind": "reset", "t_us": 200}], 100, b"\x03", [], b"\x03")[0],
+                         "3 standing, hw.trace judges")
+
+    def test_trip_drive_and_pb14(self):
+        """N1: RF off the first of rf.log rf 0, drive 0, PB14 low."""
+        dw = [{"kind": "pa_dac", "channel": 1, "value": 0, "t_us": 4_000}]
+        ok, d = S.trip_point([{"kind": "rf", "t_us": 20_000, "value": 0}], 1_000, dw)
+        self.assertTrue(ok)
+        self.assertIn("drive word 0", d)
+        pb = [{"kind": "gpio", "pin": "PB14", "level": 0, "t_us": 6_000}]
+        ok, d = S.trip_point([], 1_000, pb)
+        self.assertTrue(ok)
+        self.assertIn("PB14", d)
+        self.assertEqual(S.first_rf_off([{"kind": "rf", "t_us": 500, "value": 0}], 1_000, dw), (4_000, "the drive word 0 (hw.trace)"))
+
+    def duty(self, **kw):
+        d = {"state": "ended", "holds": 13_500, "periods": 13_501, "held_share": 0.8101, "start_t_us": 1_000,
+             "end_t_us": 16_000_000, "end_by": "for"}
+        d.update(kw)
+        return {"duty": d}
+
+    def test_load(self):
+        """Gate 546 F1: the load in force at the judged points, from the duty record."""
+        pts = {"the first retune": 2_000, "the SWR word applied": 9_000_000, "the keyed timeout's RF off": 15_400_000}
+        self.assertTrue(S.load_point(self.duty(), pts)[0])
+        self.assertTrue(S.load_point(self.duty(state="fired", end_t_us=None), pts)[0], "still holding at the read")
+        for kw, why in ((dict(state="missed"), "missed"), (dict(state="armed"), "armed"),
+                        (dict(holds=100), "holds"), (dict(held_share=0.5), "held_share"),
+                        (dict(end_t_us=15_000_000), "window ends before the KT's RF off"),
+                        (dict(start_t_us=3_000), "starts after the first retune"), (dict(state="ended", end_t_us=None), "no end")):
+            self.assertFalse(S.load_point(self.duty(**kw), pts)[0], why)
+        self.assertFalse(S.load_point(self.duty(), dict(pts, **{"the keyed timeout's RF off": None}))[0], "not found")
+        self.assertFalse(S.load_point({"duty": None}, pts)[0])
+        self.assertIn("no duty field", S.load_point({}, pts)[1])
 
     def test_share(self):
         d = S.share_detail({"duty": {"held_share": 0.8101, "samples": 1000, "samples_thread": 188, "holds": 13500,
