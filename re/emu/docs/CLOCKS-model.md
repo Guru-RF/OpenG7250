@@ -79,10 +79,37 @@ UIF (rc_w0), one-pulse mode, 1 ms and 2 ms update interrupts against TIM2 over
 100 ms (100 and 50, within one), TIM6 CNT counting between update events
 (read live: around a short busy span it moves exactly as TIM2 does, within
 2, at 8 phases of the period; 2026-12-24, for fw-m4's DL1 which times
-services by TIM6 CNT; emulated time advances in steps, about 8 us here, so a
-span shorter than a step reads 0 on every timer alike), and TIM6 at priority
+services by TIM6 CNT; the machine's time advances in steps, so a span shorter
+than a step read 0 on every timer alike until the read at the core's time
+below), and TIM6 at priority
 0x00 preempting a 5 ms EXTI15_10 handler at 0x80. Other timers (TIM1, 8, 15–17) stay Renode's, with
 their frequency set by the clock model.
+
+CNT and CYCCNT read at the core's time (2026-12-30, gate through the coordinator):
+the machine's time, and with it the timers' counts and the DWT's CYCCNT, moves
+only at a time sync, at the end of a run of translation blocks; Renode 1.17's time
+source quantum is 100 us (its default; the runner sets none) and syncs also come at
+timer events. Two reads inside one run read the same count: e423c215's DL1 vector
+times by TIM6 CNT came out at 3.38 us an entry against 15.2 us between the same
+entry and return by PC hooks, and b7b138d6's DL1 saw a stopped CYCCNT and shed
+every DRDY edge. A PC hook ends a run, so a read right after one read true; that is
+why a first fix that added the local time source's lead over the clock source (0
+here: both are the synced time) seemed to work under hooks and did nothing without
+them. The core's executed instruction count moves per instruction (a read log over
+2 ms: five TIM6 reads of one entry at instructions 63570506 to 63571290, all at the
+same synced time; between two syncs 14.5 us apart the count rose by 927, 64 a us).
+Since then the core's time at a read is (instructions - base) / MIPS, never below
+the synced time, with base the lowest (instructions - MIPS x synced time) seen so far
+(a WFI's skipped time lowers it at the next read; a change of the core clock starts
+it again). A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
+clock source, in kernel clocks, to the synced count and holds the result below the
+next event, so a read never shows a wrap or a match whose event has not run and CNT
+and SR agree; the events, their times and every register write keep the synced
+count, so no interrupt moves. DWT CYCCNT reads and writes use the core's time.
+An access that does not come from the core (none in the product images) keeps the
+synced time. `G7250_TIM_SYNCED_CNT=1` gives the old reads, of both, for A/B runs;
+`G7250_TIM_LAG=1` logs the quantum once and, every 2^20 reads of a timer, the
+lead's mean and maximum and the reads held below an event (TIMLAG lines).
 
 ## DWT cycle counter
 
@@ -93,9 +120,10 @@ clock ran 3.9 times fast (fw-6ca08d1 reported its first TX path check at 781 ms
 for about 0.20 s of emulated time). The own model: DWT_CTRL CYCCNTENA starts and
 stops the counter, CYCCNT counts core clock cycles from the clock model
 (`SetKernelClock`) in emulated time and is writable; DWT_LAR writes accepted; the
-other counters and comparators are stored only. Resolution: the machine's virtual
-time step (the time quantum), not single cycles; a busy-wait on CYCCNT sees time
-move in those steps. Over a masked erase polled from RAM (T-EMU-25, 64 MHz) it
+other counters and comparators are stored only. Resolution: until 2026-12-30 the
+machine's virtual time step (the time quantum), not single cycles, so a busy-wait
+on CYCCNT saw time move in those steps; since then the core's time (one instruction
+a cycle; see the timers above). Over a masked erase polled from RAM (T-EMU-25, 64 MHz) it
 agrees with TIM5 and TIM12 within 10 us between any two reads, 4 s and 8 s
 stretched, with an error flag, and up to the watchdog reset of a never-ending
 one. It wraps at 2^32 cycles (67 s at 64 MHz, 7.8 s at 550 MHz). Checked on fw-cbe8687: CYCCNT / 64 equals the emulated time

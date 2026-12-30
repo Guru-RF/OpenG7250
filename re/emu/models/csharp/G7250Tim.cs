@@ -107,6 +107,60 @@ namespace Antmicro.Renode.Peripherals.Timers
             return Position(out sub);
         }
 
+        // ---- the CNT register read at the core's own time (2026-12-30, gate through the coordinator: a read of CNT in a
+        // short handler saw the count of the last time sync: e423c215's DL1 vector times read 3.38 us an entry against 15.2 us
+        // by PC hooks). The machine's time (and with it tick.Value) moves only at a time sync, at the end of a translation
+        // block run; the core's executed instruction count moves per instruction. The core's time at the read is
+        // (instructions - base) / MIPS, never below the synced time; base is the lowest (instructions - MIPS x synced time)
+        // seen so far (a WFI's skipped time lowers it at the next read; a change of the core clock starts it again). The read
+        // adds the core's lead over the clock source, in kernel clocks, to the synced count, and holds the result below the
+        // next event, so a read never shows a wrap or a match whose event has not run and CNT and SR agree. The events, their
+        // times and every register write keep the synced count. G7250_TIM_SYNCED_CNT=1 gives the old read (A/B runs);
+        // G7250_TIM_LAG=1 logs the time source's quantum once and, every 2^20 reads, the lead's mean and maximum and the
+        // reads held below an event.
+        private static readonly bool syncedCnt = Environment.GetEnvironmentVariable("G7250_TIM_SYNCED_CNT") == "1";
+        private static readonly bool lagLog = Environment.GetEnvironmentVariable("G7250_TIM_LAG") == "1";
+        private ulong lagReads, lagHeld; private double lagSumUs, lagMaxUs; private bool quantumLogged;
+        private System.Reflection.PropertyInfo instrProp, mipsProp; private bool propsLooked;
+        private double coreBase = double.MaxValue, coreMips;
+        // the core's lead over the synced time, in us (0 when the access does not come from the core)
+        private double CoreLeadUs()
+        {
+            ICPU cpu;
+            if(!machine.SystemBus.TryGetCurrentCPU(out cpu) || cpu == null) return 0;
+            if(!propsLooked) { propsLooked = true; instrProp = cpu.GetType().GetProperty("ExecutedInstructions"); mipsProp = cpu.GetType().GetProperty("PerformanceInMips"); }
+            if(instrProp == null || mipsProp == null) return 0;
+            double ins = Convert.ToDouble(instrProp.GetValue(cpu)), mips = Convert.ToDouble(mipsProp.GetValue(cpu));
+            if(mips <= 0) return 0;
+            double synced = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
+            if(mips != coreMips) { coreMips = mips; coreBase = double.MaxValue; }
+            double off = ins - mips * synced;
+            if(off < coreBase) coreBase = off;
+            double lead = (ins - coreBase) / mips - synced;
+            return lead > 0 ? lead : 0;
+        }
+        private ulong ReadCount()
+        {
+            if(syncedCnt || !running) return Count();
+            ulong v = tick.Value;
+            double clockUs = machine.ClockSource.CurrentValue.TotalMicroseconds, syncedUs = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
+            double leadUs = CoreLeadUs() + Math.Max(0, syncedUs - clockUs);
+            ulong add = (ulong)(leadUs * kernelHz / 1e6);
+            ulong lim = tick.Limit, w = v + add;
+            bool held = false;
+            if(lim > 0 && w >= lim) { w = lim - 1; held = true; }
+            if(w < v) w = v;
+            if(lagLog)
+            {
+                lagReads++; lagSumUs += leadUs; if(leadUs > lagMaxUs) lagMaxUs = leadUs; if(held) lagHeld++;
+                if(!quantumLogged) { quantumLogged = true; this.Log(LogLevel.Warning, "TIMLAG {0}: time source quantum {1} us", label, machine.LocalTimeSource.Quantum.TotalMicroseconds); }
+                if((lagReads & 0xFFFFF) == 0)
+                    this.Log(LogLevel.Warning, "TIMLAG {0}: reads {1}, lead mean {2:F3} us max {3:F3} us, held below an event {4}", label, lagReads, lagSumUs / lagReads, lagMaxUs, lagHeld);
+            }
+            ulong k = subAtStart + w, n = pscActive + 1UL;
+            return (cntAtStart + k / n) % ((ulong)arrActive + 1);
+        }
+
         // ---- opt-in diagnosis (G7250_TIM_DIAG=<TIMn>): a ring of events and register accesses and
         // the time a 16-bit tick-less driver builds (one period per UIF and per CC1IF it clears,
         // the counter corrected by the parity of the period). A backward step of that time, a flag
@@ -293,7 +347,7 @@ namespace Antmicro.Renode.Peripherals.Timers
                     case 0x18: return ccmr1;
                     case 0x1C: return ccmr2;
                     case 0x20: return ccer;
-                    case 0x24: return (uint)Count();
+                    case 0x24: return (uint)ReadCount();
                     case 0x28: return psc;
                     case 0x2C: return arr;
                     case 0x34: return ccr[0];

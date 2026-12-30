@@ -49,7 +49,39 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         // compared by the power-on reset (G7250BenchAgent.KeepOf).
         private double timeBaseUs;
         public double TimeBaseUs { get { return timeBaseUs; } set { timeBaseUs = value; } }
-        private double NowUs() { return machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds - timeBaseUs; }
+        // The core's own time (2026-12-30, gate through the coordinator): the machine's time moves only at a time sync, at the
+        // end of a translation block run, so two CYCCNT reads inside one run read the same count (b7b138d6's DL1 saw a
+        // stopped counter and shed every DRDY edge). As in G7250Tim: the core's time is (executed instructions - base) / MIPS,
+        // never below the synced time; base is the lowest (instructions - MIPS x synced time) seen so far.
+        // G7250_TIM_SYNCED_CNT=1 gives the old synced time (A/B runs).
+        private static readonly bool syncedTime = Environment.GetEnvironmentVariable("G7250_TIM_SYNCED_CNT") == "1";
+        private System.Reflection.PropertyInfo instrProp, mipsProp; private bool propsLooked;
+        private double coreBase = double.MaxValue, coreMips;
+        private double NowUs()
+        {
+            double synced = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
+            if(!syncedTime)
+            {
+                Antmicro.Renode.Peripherals.CPU.ICPU cpu;
+                if(machine.SystemBus.TryGetCurrentCPU(out cpu) && cpu != null)
+                {
+                    if(!propsLooked) { propsLooked = true; instrProp = cpu.GetType().GetProperty("ExecutedInstructions"); mipsProp = cpu.GetType().GetProperty("PerformanceInMips"); }
+                    if(instrProp != null && mipsProp != null)
+                    {
+                        double ins = Convert.ToDouble(instrProp.GetValue(cpu)), mips = Convert.ToDouble(mipsProp.GetValue(cpu));
+                        if(mips > 0)
+                        {
+                            if(mips != coreMips) { coreMips = mips; coreBase = double.MaxValue; }
+                            double off = ins - mips * synced;
+                            if(off < coreBase) coreBase = off;
+                            double core = (ins - coreBase) / mips;
+                            if(core > synced) synced = core;
+                        }
+                    }
+                }
+            }
+            return synced - timeBaseUs;
+        }
 
         private double Cycles()
         {
