@@ -97,66 +97,77 @@ pub struct DrdyHandler;
 
 impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for DrdyHandler {
     unsafe fn on_interrupt() {
-        let Some(permit) = g7250_safety::fpga_gate::permit() else {
+        // The permit lent for this entry only (fpga_gate::with_permit: no copy of it an entry;
+        // in the emulator DDC0 build the identity read at every entry).
+        // SAFETY: drdy_entry's only caller is this handler, which does not nest with itself.
+        if g7250_safety::fpga_gate::with_permit(|permit| unsafe { drdy_entry(permit) }).is_none() {
             // No permit with the reader on cannot happen (fpga_gate::drdy_first's doc); were it
             // so, line 10's pending bit is cleared without the bus (an EXTI register, write 1 to
             // clear, line 10 alone) and nothing is served.
             embassy_stm32::pac::EXTI.pr(0).write(|w| w.set_line(crate::fpga::DRDY, true));
-            return;
-        };
-        let bus = crate::fpga::Bus::attach(&permit);
-        let n = PER_DRDY.load(Ordering::Relaxed) as usize;
-        // DL1 (spec ba97dbad, A3.10), two counts, each timed on TIM6's counter in 1 ms slices of
-        // the backstop's counter (not embassy's clock, which a DRDY storm holds off). The
-        // service's: at most DRDY_BUDGET_US from the admit to the end of the serves, a new slice from 0,
-        // as 0149 (a1) counts it and as on 987f7d80; 192 kS/s sheds its share by it. The whole
-        // vector's: at most DRDY_VECTOR_CAP_US, every entry's from ExtiEnter's TIM6 time to
-        // ExtiLeave's ([`dl1_leave`]), shed ones included, carried over slices less the cap for
-        // each (fpga_gate::drdy_carry), so only a storm reaches it (emu's T-B6-09 on 987f7d80:
-        // every cycle inside the vector at 48 kHz with the service never shed; entries of about
-        // 900 us back to back) and thread mode keeps about a quarter of any few ms, whatever one
-        // entry costs; a second block is read only within the cap (fpga_gate::drdy_serve_again).
-        // (emu's T-B10-56 and -57 on e7793681: the vector's time against the 500 us, 25.2 % lost
-        // at 192 kS/s against 13.6 % on 987f7d80.) Past either the edge is shed: line 10's
-        // pending bit cleared without a serve, counted (drdy_shed_ps); the stream's grid (WATCH)
-        // counts the missed block as a loss of B11.7 at the next edge served (byte 30 bit [0]).
-        let (serve_ok, slice, svc, busy) = g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed));
-        DL1_SLICE.store(slice, Ordering::Relaxed);
-        DL1_SVC_US.store(svc, Ordering::Relaxed);
-        DL1_BUSY_US.store(busy, Ordering::Relaxed);
-        if !serve_ok {
-            if bus.drdy_pending() {
-                bus.drdy_clear_pending();
-                crate::wakes::drdy_shed();
-            }
-            return;
         }
-        // The service's time from here, after the admit (its span as on 987f7d80's, which had
-        // the admit inside and no second-block test).
-        let t0 = crate::backstop::tim6_us();
-        for k in 0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY {
-            let (serve, clear) = g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(), n != 0);
-            // DL1: a second block only while the entry's time and the vector's stay under the
-            // cap; else the edge stays pending and the next entry's admit judges it. Judged only
-            // when a second edge is there to serve: with none, no block is read either way, so the
-            // TIM6 read and the test are skipped (most entries at 48 a ms; the cap judged exactly
-            // as before wherever a second block can be read).
-            if k != 0 && serve && !g7250_safety::fpga_gate::drdy_serve_again(busy, dl1_entry_us()) {
-                break;
-            }
-            if clear {
-                bus.drdy_clear_pending();
-            }
-            if !serve {
-                break;
-            }
-            // SAFETY: the DRDY service's only caller is EXTI15_10, which does not nest with itself.
-            unsafe { serve_drdy(&bus, n) };
-            // drdy_serves_ps on the load line (keyed 48's M3).
-            crate::wakes::drdy_served();
-        }
-        DL1_SVC_US.store(svc.wrapping_add(g7250_safety::fpga_gate::drdy_spent_us(t0, crate::backstop::tim6_us())), Ordering::Relaxed);
     }
+}
+
+/// One EXTI15_10 entry's DRDY work with the permit lent to it (DrdyHandler): DL1's admit, the
+/// shed path or up to DRDY_SERVES_PER_ENTRY serves, and the service's time.
+///
+/// # Safety
+/// Called only from DrdyHandler, which does not nest with itself (serve_drdy's terms).
+#[inline(always)]
+unsafe fn drdy_entry(permit: &g7250_safety::fpga_gate::BusPermit) {
+    let bus = crate::fpga::Bus::attach(permit);
+    let n = PER_DRDY.load(Ordering::Relaxed) as usize;
+    // DL1 (spec ba97dbad, A3.10), two counts, each timed on TIM6's counter in 1 ms slices of
+    // the backstop's counter (not embassy's clock, which a DRDY storm holds off). The
+    // service's: at most DRDY_BUDGET_US from the admit to the end of the serves, a new slice from 0,
+    // as 0149 (a1) counts it and as on 987f7d80; 192 kS/s sheds its share by it. The whole
+    // vector's: at most DRDY_VECTOR_CAP_US, every entry's from ExtiEnter's TIM6 time to
+    // ExtiLeave's ([`dl1_leave`]), shed ones included, carried over slices less the cap for
+    // each (fpga_gate::drdy_carry), so only a storm reaches it (emu's T-B6-09 on 987f7d80:
+    // every cycle inside the vector at 48 kHz with the service never shed; entries of about
+    // 900 us back to back) and thread mode keeps about a quarter of any few ms, whatever one
+    // entry costs; a second block is read only within the cap (fpga_gate::drdy_serve_again).
+    // (emu's T-B10-56 and -57 on e7793681: the vector's time against the 500 us, 25.2 % lost
+    // at 192 kS/s against 13.6 % on 987f7d80.) Past either the edge is shed: line 10's
+    // pending bit cleared without a serve, counted (drdy_shed_ps); the stream's grid (WATCH)
+    // counts the missed block as a loss of B11.7 at the next edge served (byte 30 bit [0]).
+    let (serve_ok, slice, svc, busy) = g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed));
+    DL1_SLICE.store(slice, Ordering::Relaxed);
+    DL1_SVC_US.store(svc, Ordering::Relaxed);
+    DL1_BUSY_US.store(busy, Ordering::Relaxed);
+    if !serve_ok {
+        if bus.drdy_pending() {
+            bus.drdy_clear_pending();
+            crate::wakes::drdy_shed();
+        }
+        return;
+    }
+    // The service's time from here, after the admit (its span as on 987f7d80's, which had
+    // the admit inside and no second-block test).
+    let t0 = crate::backstop::tim6_us();
+    for k in 0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY {
+        let (serve, clear) = g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(), n != 0);
+        // DL1: a second block only while the entry's time and the vector's stay under the
+        // cap; else the edge stays pending and the next entry's admit judges it. Judged only
+        // when a second edge is there to serve: with none, no block is read either way, so the
+        // TIM6 read and the test are skipped (most entries at 48 a ms; the cap judged exactly
+        // as before wherever a second block can be read).
+        if k != 0 && serve && !g7250_safety::fpga_gate::drdy_serve_again(busy, dl1_entry_us()) {
+            break;
+        }
+        if clear {
+            bus.drdy_clear_pending();
+        }
+        if !serve {
+            break;
+        }
+        // SAFETY: the DRDY service's only caller is EXTI15_10, which does not nest with itself.
+        unsafe { serve_drdy(&bus, n) };
+        // drdy_serves_ps on the load line (keyed 48's M3).
+        crate::wakes::drdy_served();
+    }
+    DL1_SVC_US.store(svc.wrapping_add(g7250_safety::fpga_gate::drdy_spent_us(t0, crate::backstop::tim6_us())), Ordering::Relaxed);
 }
 
 /// DL1: the slice the times are kept for (the backstop's counter), the service's time and the

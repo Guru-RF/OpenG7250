@@ -337,12 +337,49 @@ pub fn permit() -> Option<BusPermit> {
 #[cfg(any(test, feature = "emulator-fpga-bus"))]
 fn emulator_permit(permit: Option<(BusParams, BusWaits)>, read_identity: impl FnOnce() -> u32, closed: &ClosedReport) -> Option<BusPermit> {
     let (params, waits) = permit?;
+    if emulator_open(read_identity, closed) { Some(BusPermit { params, waits, _sealed: () }) } else { None }
+}
+
+/// The emulator DDC0 build's identity check, read at every call (never kept across calls): open
+/// only while the emulator's identity reads true; else the closed report set. [`permit`] and
+/// [`with_permit`] both take it.
+#[cfg(any(test, feature = "emulator-fpga-bus"))]
+fn emulator_open(read_identity: impl FnOnce() -> u32, closed: &ClosedReport) -> bool {
     if crate::emu_keys::may_key(read_identity()) {
-        Some(BusPermit { params, waits, _sealed: () })
+        true
     } else {
         closed.closed.store(true, core::sync::atomic::Ordering::Relaxed);
-        None
+        false
     }
+}
+
+/// This build's permit as a value, for [`with_permit`]: [`BUILD_PERMIT`] made a permit once, at
+/// build time. Private: the only way to it is [`with_permit`], which in the emulator DDC0 build
+/// lends it only after [`emulator_open`] at that call.
+static BUILD_PERMIT_VALUE: Option<BusPermit> = match BUILD_PERMIT {
+    Some((params, waits)) => Some(BusPermit { params, waits, _sealed: () }),
+    None => None,
+};
+
+/// [`permit`] lent to `f` for this call only, for the DRDY interrupt (board rx.rs
+/// DrdyHandler): the same answer, without copying the permit onto the stack at every entry
+/// (about 20 instructions an entry, at 48 entries a ms at 192 kS/s; emu's T-B10-56 bisect: the
+/// loss follows the vector's instructions). The borrow is the call's alone (`f` takes any
+/// lifetime, so the permit cannot be kept past it: a compile error), the permit stays sealed (no
+/// Clone or Copy) and [`BUILD_PERMIT_VALUE`] private. In the emulator DDC0 build the identity is
+/// read here, inside the call, at every call (a volatile read, [`identity_word`]), as in
+/// [`permit`]; in every other build it is [`CLEARED_PERMIT`]'s, `None`, so no bus code runs on a
+/// radio. Returns `f`'s result, or `None` with the gate closed.
+#[inline(always)]
+pub fn with_permit<R>(f: impl FnOnce(&BusPermit) -> R) -> Option<R> {
+    let p = BUILD_PERMIT_VALUE.as_ref()?;
+    #[cfg(feature = "emulator-fpga-bus")]
+    {
+        if !emulator_open(identity_word, &CLOSED) {
+            return None;
+        }
+    }
+    Some(f(p))
 }
 
 /// The word at the emulator's identity address ([`crate::emu_keys::IDENTITY_ADDR`]; [HIS] HIS 10:
@@ -1218,8 +1255,17 @@ mod tests {
     fn permit_opens_with_the_emulators_identity_only_in_the_emulator_ddc0_build_0134() {
         HOST_IDENTITY.with(|c| c.set(crate::emu_keys::IDENTITY));
         assert_eq!(permit().map(|p| p.params), EMULATOR, "open, with the emulator's parameters");
+        // with_permit (the DRDY interrupt's): the same answer, the identity read at each call.
+        assert_eq!(with_permit(|p| p.params), EMULATOR, "lent, with the emulator's parameters");
+        assert_eq!(with_permit(|p| p.waits), Some(BUILD_WAITS));
+        CLOSED.closed.store(false, core::sync::atomic::Ordering::Relaxed);
         HOST_IDENTITY.with(|c| c.set(0));
         assert!(permit().is_none(), "closed with the Main's 0");
+        assert!(with_permit(|_| ()).is_none(), "not lent with the Main's 0, at the very next call");
+        assert!(CLOSED.closed.load(core::sync::atomic::Ordering::Relaxed), "the closed report set");
+        HOST_IDENTITY.with(|c| c.set(crate::emu_keys::IDENTITY));
+        assert!(with_permit(|_| ()).is_some(), "lent again once the identity reads true: nothing kept across calls");
+        HOST_IDENTITY.with(|c| c.set(0));
     }
 
     #[test]
@@ -1346,6 +1392,7 @@ mod tests {
         // EMULATOR exists only in the emulator DDC0 build and its host tests; without
         // emulator-fpga-bus permit() takes CLEARED alone.
         assert!(permit().is_none(), "no FPGA bus permit may exist in this build");
+        assert!(with_permit(|_| ()).is_none(), "nor lent: with_permit is CLEARED's, None");
     }
 
     #[test]

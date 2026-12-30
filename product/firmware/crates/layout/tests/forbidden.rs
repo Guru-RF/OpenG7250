@@ -3254,7 +3254,7 @@ fn the_keyed_stall_backstop_uses_atomic_stamps_and_only_pb14_and_the_stop_0147()
 #[test]
 fn the_drdy_vector_keeps_to_its_budget_per_millisecond_counted_from_exti_enter_to_exti_leave_dl1() {
     let rx = board_code("app/src/rx.rs");
-    let h = fn_body(&rx, "unsafefnon_interrupt(){");
+    let h = fn_body(&rx, "unsafefndrdy_entry(permit:&g7250_safety::fpga_gate::BusPermit){");
     let admit = h.find("let(serve_ok,slice,svc,busy)=g7250_safety::fpga_gate::drdy_admit(crate::backstop::counter(),DL1_SLICE.load(Ordering::Relaxed),DL1_SVC_US.load(Ordering::Relaxed),DL1_BUSY_US.load(Ordering::Relaxed));DL1_SLICE.store(slice,Ordering::Relaxed);DL1_SVC_US.store(svc,Ordering::Relaxed);DL1_BUSY_US.store(busy,Ordering::Relaxed);").expect("the service's start, the admit, the slice and both times kept");
     let shed = h.find("if!serve_ok{ifbus.drdy_pending(){bus.drdy_clear_pending();crate::wakes::drdy_shed();}return;}").expect("the shed path");
     let lp = h.find("return;}lett0=crate::backstop::tim6_us();forkin0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{let(serve,clear)=g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(),n!=0);ifk!=0&&serve&&!g7250_safety::fpga_gate::drdy_serve_again(busy,dl1_entry_us()){break;}ifclear{").expect("the service's start after the shed path, the services, a second block only within the cap, judged when a second edge is there (the cheaper vector: no TIM6 read without one)");
@@ -4114,7 +4114,7 @@ fn line_10_is_masked_only_by_rx_start_and_stop_and_no_exti_handler_masks_a_line_
     let rx = board_code("app/src/rx.rs");
     assert!(!rx.contains("imr("), "rx.rs writes no IMR1 itself");
     assert!(rx.contains(".drdy_irq(true)") && rx.contains(".drdy_irq(false)"), "rx::start and rx::stop");
-    let drdy = fn_body(&rx, "unsafefnon_interrupt(){");
+    let drdy = fn_body(&rx, "unsafefndrdy_entry(permit:&g7250_safety::fpga_gate::BusPermit){");
     assert!(drdy.contains("forkin0..g7250_safety::fpga_gate::DRDY_SERVES_PER_ENTRY{let(serve,clear)=g7250_safety::fpga_gate::drdy_first(bus.drdy_pending(),n!=0);ifk!=0&&serve&&!g7250_safety::fpga_gate::drdy_serve_again(busy,dl1_entry_us()){break;}ifclear{bus.drdy_clear_pending();}if!serve{break;}unsafe{serve_drdy(&bus,n)};crate::wakes::drdy_served();}"), "at most DRDY_SERVES_PER_ENTRY services an entry, the second within DL1's vector cap (judged when a second edge is there), each counted (M3)");
     let net = board_code("app/src/net.rs");
     let int = &net[net.find("implembassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10>forCh394IntHandler{").expect("the INT# handler")..];
@@ -4266,3 +4266,37 @@ fn the_net_task_s_main_dhcp_borrow_and_receive_error_sleeps_end_by_the_rf_gone_t
     let main_rs = board_code("app/src/main.rs");
     assert!(main_rs.contains("pubfnkey_due_us()->Option<u64>{cortex_m::interrupt::free(|cs|KEY_RUN.borrow(cs).get().settle_end_us())}"), "the settle end in us");
 }
+
+/// Gate on the scoped permit (fpga_gate::with_permit, for the DRDY interrupt): the permit is lent
+/// for the call only (its closure takes any lifetime), stays sealed (no Clone or Copy, its
+/// `_sealed` field private, made only inside fpga_gate), its static private to fpga_gate; in the
+/// emulator DDC0 build the identity is read inside the call at every call by a volatile read; the
+/// DRDY handler takes the permit only so, its body in drdy_entry; every other path still takes
+/// fpga_gate::permit, whose meaning is unchanged (CLEARED None in a release).
+#[test]
+fn the_drdy_interrupt_borrows_the_bus_permit_for_its_call_only_and_the_identity_is_read_each_call() {
+    let gate = std::fs::read_to_string(firmware_root().join("crates/safety/src/fpga_gate.rs")).unwrap();
+    let gate = code_of(&gate);
+    let w = fn_body(&gate, "pubfnwith_permit<R>(f:implFnOnce(&BusPermit)->R)->Option<R>{");
+    assert_eq!(w, "{letp=BUILD_PERMIT_VALUE.as_ref()?;#[cfg(feature=\"emulator-fpga-bus\")]{if!emulator_open(identity_word,&CLOSED){returnNone;}}Some(f(p))}", "the identity read inside the call, every call; the borrow the closure's");
+    assert!(gate.contains("staticBUILD_PERMIT_VALUE:Option<BusPermit>=matchBUILD_PERMIT{") && !gate.contains("pubstaticBUILD_PERMIT_VALUE"), "the permit's static private to fpga_gate");
+    assert_eq!(gate.matches("BUILD_PERMIT_VALUE").count(), 2, "declared, and read in with_permit only");
+    let decl = gate.find("pubstructBusPermit{").expect("BusPermit");
+    assert!(gate[..decl].ends_with("#[derive(Debug)]"), "BusPermit derives Debug only: no Clone, no Copy");
+    assert!(!gate.contains("CloneforBusPermit") && !gate.contains("CopyforBusPermit"), "no Clone or Copy by hand either");
+    assert!(gate[decl..].starts_with("pubstructBusPermit{pubparams:BusParams,pubwaits:BusWaits,_sealed:(),}"), "sealed: a private field");
+    assert_eq!(fn_body(&gate, "fnemulator_open(read_identity:implFnOnce()->u32,closed:&ClosedReport)->bool{"), "{ifcrate::emu_keys::may_key(read_identity()){true}else{closed.closed.store(true,core::sync::atomic::Ordering::Relaxed);false}}");
+    assert!(gate.contains("fnidentity_word()->u32{unsafe{core::ptr::read_volatile(crate::emu_keys::IDENTITY_ADDRas*constu32)}}"), "a volatile read at every call: not hoisted or merged across entries");
+    let rx = board_code("app/src/rx.rs");
+    let h = fn_body(&rx, "unsafefnon_interrupt(){");
+    assert_eq!(h, "{ifg7250_safety::fpga_gate::with_permit(|permit|unsafe{drdy_entry(permit)}).is_none(){embassy_stm32::pac::EXTI.pr(0).write(|w|w.set_line(crate::fpga::DRDY,true));}}", "DrdyHandler: the permit lent to drdy_entry, else line 10 cleared without the bus");
+    assert!(fn_body(&rx, "unsafefndrdy_entry(permit:&g7250_safety::fpga_gate::BusPermit){").starts_with("{letbus=crate::fpga::Bus::attach(permit);"));
+    assert_eq!(rx.matches("drdy_entry(").count(), 2, "declared and called by DrdyHandler only");
+    for (f, code) in code_lines() {
+        if code.contains("with_permit(") {
+            let path = f.to_string_lossy().to_string();
+            assert!(path.ends_with("board/app/src/rx.rs") || path.ends_with("crates/safety/src/fpga_gate.rs"), "{path}: with_permit is the DRDY interrupt's alone: {code}");
+        }
+    }
+}
+
