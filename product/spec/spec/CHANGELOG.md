@@ -7,6 +7,9 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- T-A3-84 (a), gate review 577 N1: unkey reason 4 with limit id 9 and the `LIMIT_STATUS` bits are
+  required whichever unkeys first, this rule's trip or the plausibility row's `SENSOR_IMPLAUSIBLE`
+  for the sensors still listed on the failed reader, which may enter in the same tick.
 - Above Table A3-2, gate review 575 F1, N1: one limit id in `TX_STATE`: a failed reader unkeys with
   `LIMIT_SENSOR` (9), however many rows it makes unreadable; a single row's value unknown for another
   reason unkeys with that row's id; `LIMIT_STATUS` bit 16 + *n* for every row tripped. An input
