@@ -777,12 +777,27 @@ pub fn limits_input_cal(raw: Option<&Raw>, cal: &SensorCal, now_ms: u64, regs: b
     let regs = if regs && raw.is_some() { Registers::from_values(&v, cal.p_min_mw) } else { Registers::default() };
     // The raw words too: the plausibility row judges them, not the converted values (0137).
     let raw_words = raw.map(|r| [r.fwd, r.rev, r.pa_temp, r.supply, r.pa_current]);
-    let s = g7250_safety::limits::Sample { now_ms, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, raw: raw_words, ..Default::default() };
+    let s = g7250_safety::limits::Sample { now_ms, fwd_mw: v.fwd_mw, rev_mw: v.rev_mw, pa_temp_mc: v.pa_temp_mc, supply_mv: v.supply_mv, current_ma: v.pa_current_ma, raw: raw_words, missing: if raw.is_none() { g7250_safety::limits::missing::ALL } else { 0 }, ..Default::default() };
     (s, regs)
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// Gate's C: the Sample's missing mask. No reading (ADC1 failed): every input, whatever the
+    /// laws. A reading: none, the laws pending or in force (a law in force gives a value for every
+    /// word).
+    #[test]
+    fn the_sample_marks_every_input_missing_only_without_a_reading() {
+        use g7250_safety::limits::missing as m;
+        let none = SensorCal::PENDING;
+        let r = Raw { fwd: 900, rev: 800, pa_current: 100, pa_temp: 2000, supply: 3000 };
+        assert_eq!(limits_input_cal(None, &none, 5, false).0.missing, m::ALL, "no reading, even with every law pending");
+        assert_eq!(limits_input_cal(Some(&r), &none, 5, false).0.missing, 0, "a reading, every law pending");
+        let with_fwd = SensorCal { fwd: Some(PowerLaw { c1_micro: 1, c2_micro: 1, n: 4095 }), ..SensorCal::PENDING };
+        assert_eq!(limits_input_cal(Some(&r), &with_fwd, 5, false).0.missing, 0, "a reading, a law in force");
+        assert_eq!(limits_input_cal(None, &with_fwd, 5, false).0.missing, m::ALL);
+    }
 
     /// Gate's B: a conversion that fails once or twice is tried again and its word kept; only
     /// CONVERSION_TRIES failures in a row give none (the reading's failure); a first success

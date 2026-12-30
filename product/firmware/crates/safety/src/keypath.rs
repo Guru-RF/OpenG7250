@@ -3571,6 +3571,41 @@ mod tests {
 
     use crate::limits::{RfNotKeyed, Sample, SwrLimits, TempLimits, Thresholds};
 
+    /// Gate's C (1) and (4) on emu's f82g, spec T-A3-84 (e): with a row in force, a reading that
+    /// fails (ADC1 failed: every input missing) ends the key in the sample that sees it, the tick
+    /// that failed (unkey reason 4, limit id SENSOR), so the bound is that tick's period (2 ms)
+    /// plus the unkey, well inside Table A3-2's 10 ms; LIMIT_STATUS bit 16 + 9 from that sample;
+    /// no fault (no sensor P-SEN-2 lists here); the next key refused while it lasts.
+    #[test]
+    fn a_failed_reading_ends_the_key_in_its_own_sample_and_refuses_the_next_f82g() {
+        use crate::limits::missing;
+        let swr = SwrLimits { s1_x1000: 2000, s2_x1000: 3000, p_min_mw: 1_000, p_swr_mw: 50_000 };
+        let (mut tx, mut k, mut rf) = with_limits(Thresholds { swr: Some(swr), ..Thresholds::PENDING });
+        k.on_high_priority(ptt(true), 1_000, &mut tx, &ctx(), &mut rf);
+        k.tick(1_001, 500, 300_000, &mut tx, &mut rf);
+        assert!(k.keyed().is_some());
+        let ok = Sample { now_ms: 1_002, fwd_mw: Some(10_000), rev_mw: Some(0), ..Default::default() };
+        assert_eq!(k.on_sample(ok, false, &mut tx, &mut rf).fault, None);
+        assert!(k.keyed().is_some(), "judged and passed: keyed on");
+        // The tick at 1_004 fails its reading (convert_all marks ADC1 failed in that tick).
+        let failed = |t: u64| Sample { now_ms: t, missing: missing::ALL, ..Default::default() };
+        let r = k.on_sample(failed(1_004), false, &mut tx, &mut rf);
+        assert_eq!(r.fault, None, "no fault: no sensor P-SEN-2 lists (T-A3-84 (e))");
+        assert!(k.keyed().is_none(), "unkeyed in the sample that failed: 0 ms after the failing tick");
+        assert_eq!(k.tx_state() >> 16, (crate::limits::id::SENSOR as u32) << 8 | UnkeyReason::Limit as u32);
+        let sensor_trip = 1u32 << (16 + crate::limits::id::SENSOR as u32);
+        assert_ne!(k.limit_status() & sensor_trip, 0, "LIMIT_STATUS bit 25 from the failing sample");
+        // The next key is refused while the reading stays failed, at every sample (a new request
+        // clears LIMIT_STATUS's trips, as at every request: Limits::new_request).
+        for t in [1_010u64, 1_020, 1_030] {
+            assert_eq!(k.on_sample(failed(t), false, &mut tx, &mut rf).fault, None);
+            k.on_high_priority(ptt(false), t + 1, &mut tx, &ctx(), &mut rf);
+            k.on_high_priority(ptt(true), t + 2, &mut tx, &ctx(), &mut rf);
+            k.tick(t + 3, 500, 300_000, &mut tx, &mut rf);
+            assert!(k.keyed().is_none(), "a key refused at {t} while the reading has failed");
+        }
+    }
+
     fn with_limits(th: Thresholds) -> (TxCore, KeyPath, Rf) {
         let (tx, mut k, rf) = path();
         k.limits = crate::limits::Limits::new(th);

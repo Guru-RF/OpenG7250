@@ -298,6 +298,25 @@ pub struct Sample {
     /// The raw ADC words of this reading, in the order fwd, rev, PA temperature, supply voltage,
     /// PA current; `None` without a reading (the plausibility row judges raw words, 0137).
     pub raw: Option<[u16; 5]>,
+    /// The inputs that cannot be judged although a row may need them ([`missing`]): the reading
+    /// failed (ADC1 failed or not ready, no reading at all: every bit). Never set for a law that
+    /// is pending (not calibrated): that row's value is simply not there. A law in force gives a
+    /// value for every word (PowerLaw, Linear and Table give None only for a degenerate law: c2 or
+    /// N 0, a table under two points, which a set's decode refuses). A row in force with an input
+    /// missing fails closed ([`Limits::step`]; gate on emu's f82g: a limit that cannot be judged
+    /// never counts as passed).
+    pub missing: u8,
+}
+
+/// [`Sample::missing`]'s bits, one per input.
+pub mod missing {
+    pub const FWD: u8 = 1 << 0;
+    pub const REV: u8 = 1 << 1;
+    pub const PA_TEMP: u8 = 1 << 2;
+    pub const SUPPLY: u8 = 1 << 3;
+    pub const CURRENT: u8 = 1 << 4;
+    /// No reading at all (ADC1 failed or never ready).
+    pub const ALL: u8 = FWD | REV | PA_TEMP | SUPPLY | CURRENT;
 }
 
 /// What the rows ask for after a sample. `REDUCE` comes in two kinds (A3.3): SWR and PA
@@ -361,6 +380,8 @@ pub struct Limits {
     /// Since when the listed sensors this firmware does not read have been judged (missing).
     unread_since: Option<u64>,
     implausible: bool,
+    /// The SENSOR trip counted for the present stretch of inputs that cannot be judged.
+    unjudged_tripped: bool,
     /// The end of the last RF-commanded interval (the last sample with RF commanded).
     rf_commanded_until: Option<u64>,
     rf_fault: bool,
@@ -376,7 +397,7 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(th: Thresholds) -> Self {
-        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, temp_filtered: None, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], sensor_same: [None; 5], unread_since: None, implausible: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
+        Limits { th, swr_capped: false, swr_trips: [None; SWR_REPEAT_COUNT], temp_capped: false, temp_warn: false, temp_seen: false, supply_seen: false, overtemp: false, temp_filtered: None, fwd_reduce_at: None, supply_inside_since: None, sensor_seen_ms: [None; 5], sensor_same: [None; 5], unread_since: None, implausible: false, unjudged_tripped: false, rf_commanded_until: None, rf_fault: false, limiting: 0, tripped: 0, inhibit: 0, trips: 0 }
     }
 
     /// New thresholds in force (a tier changed, A3.4 rule 2); the state of the rows is kept.
@@ -468,6 +489,7 @@ impl Limits {
     /// Evaluate one sample.
     pub fn step(&mut self, s: &Sample) -> Outcome {
         let mut o = Outcome::default();
+        self.unjudged(s, &mut o);
         self.swr(s, &mut o);
         self.pa_temp(s, &mut o);
         self.fwd_power(s, &mut o);
@@ -483,6 +505,53 @@ impl Limits {
     /// which can be up to one read period earlier (A3.9a item 6; T-A3-22; PLAN 23 G4).
     pub fn rf_ended(&mut self, at_ms: u64) {
         self.rf_commanded_until = Some(self.rf_commanded_until.map_or(at_ms, |t| t.max(at_ms)));
+    }
+
+    /// The inputs the rows in force need: SWR forward and reflected; the forward-power row and
+    /// "RF while not keyed" forward; the temperature, supply and current rows their own. Out of
+    /// line (the flash budget).
+    #[inline(never)]
+    pub fn needed_inputs(&self) -> u8 {
+        let th = &self.th;
+        let mut m = 0;
+        if th.swr.is_some() {
+            m |= missing::FWD | missing::REV;
+        }
+        if th.fwd.is_some() || th.rf_not_keyed.is_some() {
+            m |= missing::FWD;
+        }
+        if th.pa_temp.is_some() {
+            m |= missing::PA_TEMP;
+        }
+        if th.supply.is_some() {
+            m |= missing::SUPPLY;
+        }
+        if th.current_ma.is_some() {
+            m |= missing::CURRENT;
+        }
+        m
+    }
+
+    /// A row in force whose input cannot be judged ([`Sample::missing`]) fails closed in this
+    /// sample (gate on emu's f82g; spec T-A3-84): the key is ended (limit id SENSOR, unkey reason
+    /// 4), the trip counted once a stretch (LIMIT_STATUS bit 16 + 9), and the key refused while it
+    /// lasts (an inhibit, as A3.1a's, not latched; TX_STATE bit 5). No fault from here: a missing
+    /// sensor that P-SEN-2 lists is Table A3-2's plausibility row's SENSOR_IMPLAUSIBLE (class 2,
+    /// once tx bit 4 = 1, missing after its detection time), and one it does not list has no
+    /// fault (T-A3-84 (e)).
+    fn unjudged(&mut self, s: &Sample, o: &mut Outcome) {
+        let bit = 1 << id::SENSOR;
+        if s.missing & self.needed_inputs() == 0 {
+            self.inhibit &= !bit;
+            self.unjudged_tripped = false;
+            return;
+        }
+        self.inhibit |= bit;
+        o.unkey(id::SENSOR);
+        if !self.unjudged_tripped {
+            self.unjudged_tripped = true;
+            self.trip(id::SENSOR);
+        }
     }
 
     fn rf_not_keyed(&mut self, s: &Sample, o: &mut Outcome) {
@@ -542,10 +611,12 @@ impl Limits {
                     }
                 }
                 None => {
-                    // Missing: no word read since the first sample (or the last word) for the
-                    // detection time.
+                    // Missing: the reader detected failed (Sample::missing: ADC1 failed, every
+                    // sensor it serves) is detection at once (spec 32b32083; A3.9a 1b; T-A3-66),
+                    // so SENSOR_IMPLAUSIBLE in this sample; else no word read since the first
+                    // sample (or the last word) for the detection time.
                     let since = *self.sensor_seen_ms[i].get_or_insert(s.now_ms);
-                    bad |= s.now_ms.saturating_sub(since) >= c.detect_ms;
+                    bad |= s.missing & (1 << i) != 0 || s.now_ms.saturating_sub(since) >= c.detect_ms;
                 }
             }
         }
@@ -870,6 +941,94 @@ mod tests {
 
     fn keyed(now: u64, f: u32, r: u32) -> Sample {
         Sample { now_ms: now, keyed: true, fwd_mw: Some(f), rev_mw: Some(r), ..Default::default() }
+    }
+
+    /// Gate's C (3): each row in force reaches the fail-closed path when its own input is
+    /// missing for a reason other than "not calibrated" (the reader failed): unkey (SENSOR), the
+    /// trip (LIMIT_STATUS bit 16 + 9) and the inhibit, with no fault from the guard whatever tx bit
+    /// 4 (T-A3-84 (e)); an input no row in force needs changes nothing; pending rows need nothing.
+    #[test]
+    fn every_row_in_force_fails_closed_when_its_input_cannot_be_judged() {
+        let fwd = FwdLimits { detector: Detector::MeanOnly, p_ssb_mean_mw: 25_000, pep_margin_permille: 0 };
+        let rnk = RfNotKeyed { threshold_mw: 500, t_blank_ms: 20, min_gap_ms: 30 };
+        let temp = TempLimits { t_mc: [60_000, 70_000, 80_000, 90_000], hyst_mc: 5_000, p_temp_mw: 30_000 };
+        let trip = 1u32 << (16 + id::SENSOR as u32);
+        let rows: [(&str, Thresholds, u8); 6] = [
+            ("SWR", Thresholds { swr: Some(SWR), ..Thresholds::PENDING }, missing::FWD | missing::REV),
+            ("forward power", Thresholds { fwd: Some(fwd), ..Thresholds::PENDING }, missing::FWD),
+            ("PA temperature", Thresholds { pa_temp: Some(temp), ..Thresholds::PENDING }, missing::PA_TEMP),
+            ("supply", Thresholds { supply: Some(SUPPLY_STARTING), ..Thresholds::PENDING }, missing::SUPPLY),
+            ("current", Thresholds { current_ma: Some(CURRENT_MAX_MA), ..Thresholds::PENDING }, missing::CURRENT),
+            ("RF while not keyed", Thresholds { rf_not_keyed: Some(rnk), ..Thresholds::PENDING }, missing::FWD),
+        ];
+        for (name, th, needs) in rows {
+            assert_eq!(Limits::new(th).needed_inputs(), needs, "{name}");
+            for bit in [missing::FWD, missing::REV, missing::PA_TEMP, missing::SUPPLY, missing::CURRENT] {
+                for calibrated in [true, false] {
+                    let mut l = Limits::new(th);
+                    let s = Sample { now_ms: 1_000, keyed: true, rf_commanded: true, tx_calibrated: calibrated, missing: bit, ..Default::default() };
+                    let o = l.step(&s);
+                    if bit & needs != 0 {
+                        assert_eq!(o.unkey, Some(id::SENSOR), "{name}: its input {bit:#x} missing unkeys");
+                        assert_ne!(l.limit_status() & trip, 0, "{name}: the SENSOR trip");
+                        assert_ne!(l.inhibit() & (1 << id::SENSOR), 0, "{name}: and refuses the next key");
+                        assert_eq!(o.fault, None, "{name}: no fault from the guard (T-A3-84 (e))");
+                    } else {
+                        assert_eq!(o.unkey, None, "{name}: input {bit:#x} is not its own");
+                        assert_eq!(l.inhibit() & (1 << id::SENSOR), 0, "{name}: no inhibit for another input");
+                    }
+                }
+            }
+        }
+        let mut l = Limits::new(Thresholds::PENDING);
+        let o = l.step(&Sample { now_ms: 1_000, keyed: true, tx_calibrated: true, missing: missing::ALL, ..Default::default() });
+        assert_eq!((o.unkey, o.fault, l.inhibit()), (None, None, 0), "every row pending: nothing to judge");
+    }
+
+    /// Gate's C (4) and T-A3-84 (e): the trip is counted once a stretch however long the inputs
+    /// stay missing; the unkey and the inhibit stand at every sample; the inhibit lifts when the
+    /// inputs are back, and a new stretch trips again. A failed reader none of whose sensors
+    /// P-SEN-2 lists gives no fault; one P-SEN-2 lists gives the plausibility row's
+    /// SENSOR_IMPLAUSIBLE in the failing sample (a reader detected failed is detection at once,
+    /// spec 32b32083), tx bit 4 = 1, once; a sensor whose words merely stop, after its detection
+    /// time.
+    #[test]
+    fn an_input_that_cannot_be_judged_trips_once_a_stretch_and_only_a_listed_sensor_faults_at_once() {
+        let mut l = Limits::new(Thresholds { swr: Some(SWR), ..Thresholds::PENDING });
+        let failed = |t: u64| Sample { now_ms: t, keyed: true, tx_calibrated: true, missing: missing::ALL, ..Default::default() };
+        let trips = l.trips();
+        for t in 0..100u64 {
+            let o = l.step(&failed(1_000 + 2 * t));
+            assert_eq!((o.unkey, o.fault), (Some(id::SENSOR), None), "at every sample, no fault: nothing listed");
+            assert_ne!(l.inhibit() & (1 << id::SENSOR), 0);
+        }
+        assert_eq!(l.trips() - trips, 1, "one trip for the stretch");
+        let o = l.step(&Sample { now_ms: 2_000, keyed: false, tx_calibrated: true, fwd_mw: Some(0), rev_mw: Some(0), raw: Some([0; 5]), ..Default::default() });
+        assert_eq!((o.unkey, l.inhibit() & (1 << id::SENSOR)), (None, 0), "the inputs back: no unkey, the inhibit lifted");
+        l.step(&failed(2_002));
+        assert_eq!(l.trips() - trips, 2, "a new stretch trips again");
+        // P-SEN-2 lists the forward sensor, its detection time 3000 ms (the simulated one): the
+        // failed reader is detected as such, so the plausibility row faults in the failing sample
+        // itself (spec 32b32083; T-A3-66, T-A3-85 (b)), not 3000 ms later.
+        let listed = Plausibility { sensors: [Some(SensorCheck { detect_ms: 3_000, low: 0, high: 4095 }), None, None, None, None], unread_ms: None };
+        let mut l = Limits::new(Thresholds { swr: Some(SWR), sensors: Some(listed), ..Thresholds::PENDING });
+        let mut fault_at = None;
+        for t in 0..40u64 {
+            let o = l.step(&failed(5_000 + 2 * t));
+            if o.fault.is_some() {
+                assert_eq!(o.fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE));
+                assert!(fault_at.is_none(), "once");
+                fault_at = Some(2 * t);
+            }
+        }
+        assert_eq!(fault_at, Some(0), "the listed sensor missing at the failed reader's detection, within one tick");
+        // The same sensor whose words merely stop (no reading, the reader not marked failed):
+        // missing only after its detection time.
+        let mut l = Limits::new(Thresholds { sensors: Some(listed), ..Thresholds::PENDING });
+        let stopped = |t: u64| Sample { now_ms: t, tx_calibrated: true, ..Default::default() };
+        assert_eq!(l.step(&stopped(10_000)).fault, None);
+        assert_eq!(l.step(&stopped(12_999)).fault, None, "inside the detection time");
+        assert_eq!(l.step(&stopped(13_000)).fault, Some(crate::fault::code::SENSOR_IMPLAUSIBLE), "at it");
     }
 
     #[test]
@@ -1673,6 +1832,8 @@ mod tests {
             rf_commanded: false,
             tx_calibrated: true,
             raw: Some([u16::MAX; 5]),
+            // Every input judged (the fail-closed path is its own test).
+            missing: 0,
         }
     }
 
