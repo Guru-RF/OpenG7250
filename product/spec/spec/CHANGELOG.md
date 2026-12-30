@@ -564,6 +564,12 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0156 proposed 2026-12-30 (the gate's choice "one"; waits on ON8ST's word), applied in the held
+  draft: one input that cannot be read is one trip in `TRIP_COUNT`, however many rows it makes act
+  as tripped; the `SENSOR_IMPLAUSIBLE` fault entry for the same failed reader is the same trip,
+  not counted again, whichever unkeys first; unkeyed, the fault entry alone counts once (0107
+  item 3 amended, on item 4's principle). The paragraph above Table A3-2, Table B8-2 `TRIP_COUNT`;
+  T-A3-84 (a), (e), (f) and T-A3-85 (a) gain "`TRIP_COUNT` up by exactly 1".
 - 0155 accepted by ON8ST on 2027-01-02: (b) (the gate's choice, gate review 539; proposed
   2026-12-29). B10.5b item 4: until a version of the
   spec specifies the DUC CW ramp, every image built for a radio refuses every CWX request,

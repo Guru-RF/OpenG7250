@@ -102,7 +102,7 @@ registers:
   - name: TRIP_COUNT
     address: 0x0214
     access: "RO"
-    content: "limit trips with action `UNKEY` or stronger since power-on, counted when the action takes effect: `UNKEY` when it ends a transmission, `FAULT` at every fault entry it causes, keyed or not; a threshold crossed while unkeyed that only sets an inhibit is no trip; one sample over two thresholds of a limit is one trip, the strongest (0107); saturates at 0xFFFFFFFF; not cleared over P2; survives `RESTART` and resets without power loss (A3.5)"
+    content: "limit trips with action `UNKEY` or stronger since power-on, counted when the action takes effect: `UNKEY` when it ends a transmission, `FAULT` at every fault entry it causes, keyed or not; a threshold crossed while unkeyed that only sets an inhibit is no trip; one sample over two thresholds of a limit is one trip, the strongest (0107); one input that cannot be read is one trip, however many rows it trips, its `SENSOR_IMPLAUSIBLE` fault entry for the same failed reader included (above Table A3-2); saturates at 0xFFFFFFFF; not cleared over P2; survives `RESTART` and resets without power loss (A3.5)"
     sent: "event"
     source: "0007 Decision 5; 0020 §8; 0022 §27"
   - name: FAULT_CLEAR

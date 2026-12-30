@@ -157,4 +157,5 @@
 | 0153 | 0153 — The bounded wait of A3.9a item 3 for an edge right after a keyed retune's unkey | 0 | 6 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network; network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Management channel, ownership, safety (A1–A3); network-interface: Transmit (B10) |  |
 | 0154 | 0154 — Masked sections, and the watchdog as the bound for a masked hang while keyed | 2 | 2 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network |  |
 | 0155 | 0155 — CWX refused until the DUC CW ramp is designed | 4 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
+| 0156 | 0156 — One trip for an input that cannot be read (0107 item 3 amended) | 2 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Management channel, ownership, safety (A1–A3) | proposed, not applied |
 
