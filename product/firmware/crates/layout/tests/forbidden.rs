@@ -4039,6 +4039,10 @@ fn the_adc1_waits_test_once_more_after_their_bound_f82g() {
     assert_eq!(t.matches("crate::since(").count(), 2, "wait's clock and the regulator's delay");
     assert!(t.contains("whilecrate::since(t).as_micros()<REGULATOR_US{}"), "the regulator's start-up: a delay, no condition");
     assert_eq!(t.matches("!wait(").count(), 3, "calibration, ready and each conversion");
+    // Gate's B: each conversion tried CONVERSION_TRIES times, a try that does not end stopped.
+    assert_eq!(fn_body(&t, "fnconvert(c:u8)->Option<u16>{"), "{g7250_radio::telemetry::first_of(g7250_radio::telemetry::CONVERSION_TRIES,||convert_once(c))}");
+    assert!(fn_body(&t, "fnconvert_once(c:u8)->Option<u16>{").contains("if!wait(CONVERSION_US,||adc.isr().read().eoc()){adc.cr().modify(|w|w.set_adstp(Adstp::STOP));let_=wait(CONVERSION_US,||!adc.cr().read().adstart());returnNone;}"));
+    assert_eq!(t.matches("convert(c)").count(), 1, "convert_all's only");
     let r = code_of(&std::fs::read_to_string(firmware_root().join("crates/radio/src/telemetry.rs")).unwrap());
     assert!(r.contains("loop{ifdone(){returntrue;}ifwaited_us()>bound_us{returndone();}}"), "the helper's last test after the bound");
 }

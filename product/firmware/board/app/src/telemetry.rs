@@ -30,7 +30,7 @@
 use core::cell::Cell;
 use cortex_m::interrupt::{Mutex, free};
 use embassy_stm32::pac;
-use embassy_stm32::pac::adc::vals::{Adcaldif, Boost, Difsel, Pcsel, Res, SampleTime};
+use embassy_stm32::pac::adc::vals::{Adcaldif, Adstp, Boost, Difsel, Pcsel, Res, SampleTime};
 use embassy_stm32::pac::adccommon::vals::{Ckmode, Presc};
 use g7250_board::println;
 use g7250_radio::telemetry::{Raw, pending};
@@ -158,8 +158,15 @@ fn start() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// One conversion of channel `c`, or `None` if it does not end in time.
+/// One conversion of channel `c`, tried up to g7250_radio::telemetry::CONVERSION_TRIES times,
+/// or `None` if none ends in time (gate's B: a transient does not latch ADC1 failed).
 fn convert(c: u8) -> Option<u16> {
+    g7250_radio::telemetry::first_of(g7250_radio::telemetry::CONVERSION_TRIES, || convert_once(c))
+}
+
+/// One try: started, waited for at most CONVERSION_US; one that does not end is stopped (ADSTP;
+/// RM0468, ADC_CR: ADSTART and ADSTP clear when the stop is done), so the next try starts afresh.
+fn convert_once(c: u8) -> Option<u16> {
     let adc = pac::ADC1;
     adc.sqr1().modify(|w| w.set_sq(0, c));
     adc.isr().write(|w| {
@@ -169,6 +176,8 @@ fn convert(c: u8) -> Option<u16> {
     });
     adc.cr().modify(|w| w.set_adstart(true));
     if !wait(CONVERSION_US, || adc.isr().read().eoc()) {
+        adc.cr().modify(|w| w.set_adstp(Adstp::STOP));
+        let _ = wait(CONVERSION_US, || !adc.cr().read().adstart());
         return None;
     }
     Some(adc.dr().read().rdata())

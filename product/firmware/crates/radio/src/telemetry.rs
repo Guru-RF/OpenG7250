@@ -40,6 +40,25 @@ pub fn bounded_wait(mut waited_us: impl FnMut() -> u64, bound_us: u64, mut done:
     }
 }
 
+/// Tries of one ADC1 conversion before the reading counts as failed (board telemetry.rs
+/// `convert`; gate's B): a conversion that does not end in its bound is stopped and started
+/// again, so one transient cannot latch ADC1 failed; three in a row are an ADC that does not
+/// convert. Worst case, every try failing: 3 x (the 200 us bound + the stop's 200 us), 1.2 ms of
+/// the tick, once (the reading then stops).
+pub const CONVERSION_TRIES: u32 = 3;
+
+/// The first `Some` of up to `tries` calls of `f` (board telemetry.rs `convert`), `None` when
+/// every try gave none.
+#[inline]
+pub fn first_of<T>(tries: u32, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    for _ in 0..tries {
+        if let Some(v) = f() {
+            return Some(v);
+        }
+    }
+    None
+}
+
 pub mod pending {
     /// Record field `coupler` (P-SEN-1; B4.9; B9.3): 0, not reported.
     pub const COUPLER: u32 = 0;
@@ -764,6 +783,29 @@ pub fn limits_input_cal(raw: Option<&Raw>, cal: &SensorCal, now_ms: u64, regs: b
 
 #[cfg(test)]
 mod tests {
+
+    /// Gate's B: a conversion that fails once or twice is tried again and its word kept; only
+    /// CONVERSION_TRIES failures in a row give none (the reading's failure); a first success
+    /// makes no second try.
+    #[test]
+    fn a_conversion_is_tried_three_times_before_the_reading_fails() {
+        use core::cell::Cell;
+        assert_eq!(CONVERSION_TRIES, 3);
+        for fails in 0..=4u32 {
+            let n = Cell::new(0u32);
+            let r = first_of(CONVERSION_TRIES, || {
+                n.set(n.get() + 1);
+                (n.get() > fails).then_some(0x0abc_u16)
+            });
+            if fails < CONVERSION_TRIES {
+                assert_eq!(r, Some(0x0abc), "{fails} transient failures: the word kept");
+                assert_eq!(n.get(), fails + 1, "tried until it ended, no further");
+            } else {
+                assert_eq!(r, None, "{fails} failures: the reading fails");
+                assert_eq!(n.get(), CONVERSION_TRIES, "never more than the tries");
+            }
+        }
+    }
 
     /// The bounded wait's last test (A): a clock jump between a failed test and the time check
     /// (an interrupt outlasting the bound) with the condition true meanwhile is a success, not a
