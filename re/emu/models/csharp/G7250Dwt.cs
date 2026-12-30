@@ -39,7 +39,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         public void Reset()
         {
-            lock(sync) { ctrl = 0x40000000; baseCycles = 0; baseUs = NowUs(); regs.Clear(); }
+            lock(sync)
+            {
+                ctrl = 0x40000000; baseCycles = 0; baseUs = NowUs(); regs.Clear();
+                if(!tbKeep) { tbAtUs = -1; tbStopped = false; tbStoppedAtUs = -1; }
+                else if(tbStopped) baseUs = NowUs();
+            }
         }
 
         // the machine's virtual time (a timer of the clock source read from inside the core's
@@ -85,8 +90,62 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         private double Cycles()
         {
-            if((ctrl & 1) == 0) return baseCycles;
+            TimebaseCheck();
+            if((ctrl & 1) == 0 || tbStopped) return baseCycles;
             return baseCycles + (NowUs() - baseUs) * coreHz / 1e6;
+        }
+
+        // ---- the bench's time-base stop (cpu.timebase, 2026-12-30, tb's T-A3-83 through the coordinator): from at_us the
+        // counter holds its count and CYCCNTENA reads 0, whatever the image writes to DWT_CTRL (its bit is kept and counts
+        // again at the clear); a CYCCNT write while stopped sets the held count. keep: the stop stays over an MCU reset
+        // (Reset), else a reset drops it; a power-on drops it always (the agent puts every field back as built). The stop
+        // takes effect at the first access at or after at_us, with the count of at_us.
+        private double tbAtUs = -1, tbStoppedAtUs = -1;
+        private bool tbKeep, tbStopped;
+        private void TimebaseCheck()
+        {
+            if(tbStopped || tbAtUs < 0) return;
+            double now = NowUs();
+            if(now < tbAtUs) return;
+            if((ctrl & 1) != 0)
+            {
+                double t = Math.Max(tbAtUs, baseUs);
+                baseCycles = baseCycles + (t - baseUs) * coreHz / 1e6;
+            }
+            baseUs = tbAtUs; tbStopped = true; tbStoppedAtUs = tbAtUs;
+        }
+        public string TimebaseStop(double atUs, bool keep)
+        {
+            lock(sync)
+            {
+                TimebaseCheck();
+                if(tbStopped) return "err the time base is stopped: {action: \"clear\"} first";
+                tbAtUs = Math.Max(atUs, NowUs()); tbKeep = keep;
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture, "ok {0:F0}", tbAtUs);
+            }
+        }
+        public string TimebaseClear()
+        {
+            lock(sync)
+            {
+                TimebaseCheck();
+                string was = tbStopped ? "stopped" : (tbAtUs >= 0 ? "armed" : "none");
+                if(tbStopped) baseUs = NowUs();
+                tbStopped = false; tbAtUs = -1; tbKeep = false;
+                return "ok " + was;
+            }
+        }
+        public string TimebaseRecord()
+        {
+            lock(sync)
+            {
+                TimebaseCheck();
+                return string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{{\"state\": \"{0}\", \"at_us\": {1}, \"keep_over_reset\": {2}, \"stopped_at_us\": {3}, \"cyccnt\": {4}, \"cyccntena_written\": {5}}}",
+                    tbStopped ? "stopped" : (tbAtUs >= 0 ? "armed" : "none"), tbAtUs >= 0 ? tbAtUs.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) : "null",
+                    tbKeep ? "true" : "false", tbStoppedAtUs >= 0 ? tbStoppedAtUs.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) : "null",
+                    ((ulong)Cycles() & 0xFFFFFFFF), (ctrl & 1) != 0 ? "true" : "false");
+            }
         }
 
         // the clock model sets the core clock; the count so far is kept
@@ -99,7 +158,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         {
             lock(sync)
             {
-                if(offset == 0x000) return ctrl;
+                if(offset == 0x000) { TimebaseCheck(); return tbStopped ? (ctrl & ~1u) : ctrl; }
                 if(offset == 0x004) return (uint)((ulong)Cycles() & 0xFFFFFFFF);
                 uint v;
                 return regs.TryGetValue(offset, out v) ? v : 0;
@@ -112,10 +171,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             {
                 if(offset == 0x000)
                 {
-                    baseCycles = Cycles(); baseUs = NowUs();
+                    baseCycles = Cycles(); if(!tbStopped) baseUs = NowUs();
                     ctrl = (value & 0x0FFFFFFF) | 0x40000000;
                 }
-                else if(offset == 0x004) { baseCycles = value; baseUs = NowUs(); }
+                else if(offset == 0x004) { TimebaseCheck(); baseCycles = value; if(!tbStopped) baseUs = NowUs(); }
                 else regs[offset] = value;
             }
         }

@@ -168,9 +168,12 @@ def base_ports(b):
 # reference model never binds 1024-7251 (v1.4).
 HOST0_FIXED = (1024, 7250)
 NO_FIXED = os.environ.get("G7250_NO_FIXED_PORTS") == "1"
+# the old synced timer and CYCCNT reads (G7250_TIM_SYNCED_CNT=1, A/B runs): no core_time_reads, no cpu.timebase
+SYNCED_TIME = os.environ.get("G7250_TIM_SYNCED_CNT") == "1"
 # power.cut, flash.fault and cpu.fault {clear: true}: offered always since 2026-11-28 (tb's request, format
 # v1.11 to come), and named in the endpoint's fixture_options
-CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut", "pa_dac.fail", "rx.late", "rf_off.fail", "cpu.stall")
+CLEAR_OPS = ("power.cut", "flash.fault", "cpu.fault", "ram.cut", "pa_dac.fail", "rx.late", "rf_off.fail", "cpu.stall",
+             "cpu.timebase")
 FIXTURE_OPTIONS = {op: ["clear"] for op in CLEAR_OPS + ("sensor.raw", "fpga.rx", "sensor.set")}
 # sensor.set takes raw (tb ee60839: the bench sends {name, raw} where fixture_options lists "raw", converting with the
 # endpoint's sensor_conv {name: [scale, offset]}). No sensor_conv is given: no run's calibration set has one yet (P-SEN-1
@@ -579,6 +582,11 @@ class Bridge:
         # emulator.build_pwr2 (2026-12-01, tb ae2f360 for 0094): whether the build holds S2 and T3 (P-PWR-2). A fact of
         # the build that the emulator cannot see, so stated only as the run is told: G7250_BUILD_PWR2=1 or 0; unset,
         # not stated (the bench then skips 0094's parts by name). Any other value stops the endpoint
+        # emulator.core_time_reads (2026-12-30, gate and tb through the coordinator): timer CNT and DWT CYCCNT reads at the
+        # core's own time (the synced time plus the instructions since), so a row can tell the read-fixed model; absent on
+        # the earlier models and with G7250_TIM_SYNCED_CNT=1. The second sign: cpu.timebase in the fixtures
+        if not SYNCED_TIME:
+            ep.setdefault("emulator", {})["core_time_reads"] = True
         bp = os.environ.get("G7250_BUILD_PWR2")
         if bp is not None:
             if bp not in ("0", "1"):
@@ -1280,6 +1288,9 @@ class FixtureServer:
                "cpu.fault",
                # 2026-12-22 (agreed with tb): thread mode or one handler held from S while interrupts run (T-A3-82)
                "cpu.stall",
+               # 2026-12-30 (tb's T-A3-83; the form proposed, tb's provisional name kept): the DWT cycle counter held from a
+               # time, only on the read-fixed model (not offered with G7250_TIM_SYNCED_CNT=1)
+               "cpu.timebase",
                # tb's ADC1 fixture (2026-11-30, name and shape agreed with tb, format version to come): a conversion
                # result per signal, as given (SENSOR_RAW_INPUTS)
                "sensor.raw",
@@ -1994,6 +2005,8 @@ class FixtureServer:
             sn = getattr(self, "stub_needs", None)
             offered = [f for f in self.OFFERED if f not in ("cpu.fault", "cpu.stall")
                        or (f in sn if sn is not None else (f == "cpu.fault" and getattr(self, "fault_stub", True)))]
+            if SYNCED_TIME:
+                offered = [f for f in offered if f != "cpu.timebase"]
             return {"ok": True, "value": dict(br.endpoint(self.port, offered), **self.endpoint_extra)} if br else {"ok": False, "error": "no bridge"}
         if op == "link.set":
             sp = args.get("speed")
@@ -2565,12 +2578,14 @@ class FixtureServer:
                     return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
                 return {"ok": True, "value": {"cleared": r[3:].strip() == "1"}}
             r = agent.ask({"ram.cut": "ramcut clear", "pa_dac.fail": "padacfail clear", "rx.late": "rxlate clear",
-                           "rf_off.fail": "roffail clear", "cpu.stall": "stall clear"}.get(op, "fault clear"))
+                           "rf_off.fail": "roffail clear", "cpu.stall": "stall clear",
+                           "cpu.timebase": "cyctb clear"}.get(op, "fault clear"))
             if not r or not r.startswith("ok"):
                 return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
             was = r[3:].strip() or None
             # rf_off.fail: a fired arm (the word reading 1) is cleared too
-            return {"ok": True, "value": {"cleared": was == "armed" or (op == "rf_off.fail" and was == "fired"), "state_before": was}}
+            return {"ok": True, "value": {"cleared": was == "armed" or (op == "rf_off.fail" and was == "fired")
+                                          or (op == "cpu.timebase" and was == "stopped"), "state_before": was}}
         if op == "flash.fault":
             fop = args.get("op")
             after = int(args.get("after") or 0)
@@ -2831,6 +2846,51 @@ class FixtureServer:
             if fm == 1:
                 v["faultmask"] = 1
             return {"ok": True, "value": v}
+        if op == "cpu.timebase":
+            # 2026-12-30 (tb's T-A3-83 through the coordinator; form proposed): the DWT cycle counter held from a time.
+            # {action: "stop", at_us | in_us, keep_over_reset?: false}: from that emulated time CYCCNT holds its count and
+            # DWT_CTRL's CYCCNTENA reads 0, whatever the image writes (its bit is kept and counts again at the clear);
+            # keep_over_reset: the stop stays over an MCU reset (else a reset drops it); a power-on drops it always.
+            # {action: "clear"} (or {clear: true}) ends a stop or an arm; {action: "read"} the record
+            if SYNCED_TIME:
+                return {"ok": False, "error": "cpu.timebase not offered with G7250_TIM_SYNCED_CNT=1 (the old synced reads)",
+                        "carried_out": False}
+            act = args.get("action")
+            if not agent:
+                return {"ok": False, "error": "emulator not ready"}
+            if act in ("read", "clear"):
+                if len(args) != 1:
+                    return {"ok": False, "error": "action %s takes no other argument" % act}
+                r = agent.ask("cyctb " + act)
+                if not r or not r.startswith("ok "):
+                    return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1)}
+                if act == "read":
+                    return {"ok": True, "value": json.loads(r[3:])}
+                was = r[3:].strip()
+                return {"ok": True, "value": {"cleared": was in ("armed", "stopped"), "state_before": was}}
+            if act != "stop":
+                return {"ok": False, "error": "action must be stop, clear or read"}
+            extra = sorted(set(args) - {"action", "at_us", "in_us", "keep_over_reset"})
+            if extra:
+                return {"ok": False, "error": "unknown argument: %s" % extra[0]}
+            trig = [k for k in ("at_us", "in_us") if k in args]
+            if len(trig) != 1:
+                return {"ok": False, "error": "give one of at_us (emulated us since boot) or in_us (from now)"}
+            v = args[trig[0]]
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > (1 << 62):
+                return {"ok": False, "error": "%s must be a non-negative integer" % trig[0]}
+            keep = args.get("keep_over_reset", False)
+            if not isinstance(keep, bool):
+                return {"ok": False, "error": "keep_over_reset must be true or false"}
+            if trig[0] == "in_us":
+                t = agent.ask("time")
+                if not t or not t.startswith("time "):
+                    return {"ok": False, "error": (t or "emulator not ready").replace("err ", "", 1)}
+                v = int(float(t.split()[1])) + v
+            r = agent.ask("cyctb stop %d %d" % (v, 1 if keep else 0))
+            if not r or not r.startswith("ok "):
+                return {"ok": False, "error": (r or "emulator not ready").replace("err ", "", 1), "carried_out": False}
+            return {"ok": True, "value": {"armed": True, "at_us": int(float(r.split()[1])), "keep_over_reset": keep}}
         if op == "cpu.stall":
             # 2026-12-22, agreed with tb (T-A3-82): {at_us | in_us | on_hp: n (+ delay_us), mode?: thread|handler,
             # exception? (handler), within_us?, release_on?: "pb14_low" (+ release_after_us) | release_at_us? | for_us?}

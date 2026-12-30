@@ -726,6 +726,30 @@ answers "fixture not offered: <name>".
     (tests/baseline/cpu_stall_check.py, m1_smoke [2zz2]): net_test's EXTI15_10 at 48 kHz held 840 of each 1000 us
     for 300 ms, an echo during and after, fired at reset.wdt, refusals; on_hp is not covered there.
 
+## `cpu.timebase`
+
+(2026-12-30, for tb's T-A3-83 through the coordinator; the form proposed, tb's provisional name kept. Offered only on
+the model whose timer and CYCCNT reads are at the core's own time: endpoint `emulator.core_time_reads: true`; not
+offered with `G7250_TIM_SYNCED_CNT=1`.)
+
+- What it does: from an emulated time the DWT cycle counter (CYCCNT) holds its count and DWT_CTRL's CYCCNTENA reads 0,
+  whatever the image writes to DWT_CTRL. The image's own CYCCNTENA bit is kept: at the clear the counter counts again
+  from the held count if the bit is set. A CYCCNT write while stopped sets the held count. The stop takes effect at
+  the image's first DWT access at or after the time, with the count of that time.
+- Arguments: `{action: "stop", at_us | in_us, keep_over_reset?}`: `at_us` emulated us since boot (a time already past
+  stops at once), or `in_us` from now; `keep_over_reset` (default false): the stop (or an arm not yet reached) stays
+  over an MCU reset (the image's RESTART, a software reset, a watchdog reset); false: an MCU reset drops it. A
+  power-on (power.cycle, the restart after power.cut) drops it always.
+- `{action: "clear"}`, or `{clear: true}` (fixture_options "clear"): ends a stop or an arm. `{action: "read"}`: the
+  record.
+- Answer: stop: `{armed: true, at_us, keep_over_reset}`; clear: `{cleared, state_before}` (none, armed, stopped);
+  read: `{state: none | armed | stopped, at_us, keep_over_reset, stopped_at_us, cyccnt, cyccntena_written}`.
+- Refusals: "action must be stop, clear or read"; "give one of at_us (emulated us since boot) or in_us (from now)";
+  "at_us must be a non-negative integer" (or in_us); "keep_over_reset must be true or false"; "unknown argument:
+  ..."; "action clear takes no other argument" (or read); "the time base is stopped: {action: \"clear\"} first" (a
+  stop while one holds); with `G7250_TIM_SYNCED_CNT=1`: "cpu.timebase not offered ...".
+- Limits: only CYCCNT; the timers (TIM2 to TIM7, TIM12 to TIM14) and SysTick run on. No interrupt is raised.
+
 ## `sensor.raw`
 
 - Arguments: `signal` supply, forward, reverse, pa_current or pa_temp; `value` (integer >= 0, the raw conversion

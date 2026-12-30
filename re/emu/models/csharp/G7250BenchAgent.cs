@@ -697,6 +697,22 @@ namespace Antmicro.Renode.Peripherals.SPI
                 return "ok " + ModelState(p);
         }
 
+        // cpu.timebase (2026-12-30, tb's T-A3-83 through the coordinator): the DWT's cycle counter held from a time.
+        // "cyctb stop <at_us> <keep 0|1>" (at_us in the agent's emulated us; keep: the stop stays over an MCU reset),
+        // "cyctb clear", "cyctb read" (not "timebase", the model time-base command). The DWT model (sysbus.dwt) holds the state; a power-on drops it.
+        private string TimebaseCommand(string[] w)
+        {
+            IPeripheral d;
+            if(!machine.TryGetByName("sysbus.dwt", out d)) return "err no DWT model";
+            var t = d.GetType();
+            if(w.Length == 2 && w[1] == "read") return "ok " + (string)t.GetMethod("TimebaseRecord").Invoke(d, null);
+            if(w.Length == 2 && w[1] == "clear") return (string)t.GetMethod("TimebaseClear").Invoke(d, null);
+            double at;
+            if(w.Length == 4 && w[1] == "stop" && double.TryParse(w[2], NumberStyles.Float, CultureInfo.InvariantCulture, out at) && (w[3] == "0" || w[3] == "1"))
+                return (string)t.GetMethod("TimebaseStop").Invoke(d, new object[] { at, w[3] == "1" });
+            return "err usage: cyctb stop <at_us> <keep 0|1> | clear | read";
+        }
+
         private string Call(object o, string method, params object[] args)
         {
             if(o == null) return null;
@@ -4923,6 +4939,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                     case "fault": return FaultCommand(w);
                     case "irqprobe": return IrqProbeCommand(w);
                     case "stall": return StallCommand(w);
+                    case "cyctb": return TimebaseCommand(w);
                     case "ramcut": return RamCutCommand(w);
                     case "padacfail": return PaDacFailCommand(w);
                     case "roffail": return RfOffFailCommand(w);
