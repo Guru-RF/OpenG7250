@@ -965,6 +965,19 @@
     "power.cycle"
    ],
    "timeout_s": 900
+  },
+  {
+   "id": "T-EMU-96",
+   "title": "the core time after an idle wait: net_test's Fu waits in WFI for TIM7 interrupts and reads CYCCNT and TIM6 twice in each handler; no pair equal (strictly increasing), no handler's first CYCCNT read at or before the last handler's second (never backwards)",
+   "reqs": [
+    "runner"
+   ],
+   "target": "emulator",
+   "scope": "v1.0",
+   "needs": [
+    "power.cycle"
+   ],
+   "timeout_s": 600
   }
  ]
 }

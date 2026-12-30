@@ -185,6 +185,7 @@ static void wr16(uint16_t a, uint8_t bsb, uint16_t v) { uint8_t b[2] = { (uint8_
  *             then high); m bit 1 set: WORD8B instead (T-EMU-78: cpu.fault on_write; T-EMU-79: ram.cut)
  *             -> the word's low, high before the write
  *   Fr        WORD8 -> low, high, its address, the number of starts, WORD8B low, high, its address
+ *   Fu n      n TIM7 interrupts waited for in WFI; CYCCNT and TIM6 read twice in each handler (T-EMU-96)
  *   Fv c      one ADC1 conversion of channel c at 12 bit, software start, EOC polled for at most about 2 ms
  *             (T-EMU-94: adc.stall); on no EOC, ADSTP and its end awaited -> 0 done or 1 no EOC, DR, ISR, ADSTART
  *             before the stop (1 while held), ADSTART after it
@@ -217,6 +218,22 @@ static uint32_t flash_wait(void)
 #define T5(o)  REG(0x40000C00u + (o))
 #define T12(o) REG(0x40001800u + (o))
 #define CYCCNT REG(0xE0001004u)
+#define T6(o) REG(0x40001000u + (o))
+#define T7(o) REG(0x40001400u + (o))
+
+/* Fu n (T-EMU-96, 2026-12-30): n TIM7 one-pulse update interrupts about 150 us apart, the core waiting in WFI for
+ * each; the handler reads CYCCNT and TIM6 (free-running at the timer kernel clock) twice around a short loop, and once
+ * more at its end. On the chip both move between the two reads and never go back from one handler to the next; a
+ * model whose core time stands still after an idle wait reads them equal, one that steps back at a sync reads less. */
+static volatile uint32_t fu_c0, fu_c1, fu_t0, fu_t1, fu_hit;
+void TIM7_IRQHandler(void)
+{
+    uint32_t c0 = CYCCNT, t0 = T6(0x24);
+    for(volatile int i = 0; i < 20; i++) {}
+    uint32_t c1 = CYCCNT, t1 = T6(0x24);
+    T7(0x10) = 0;
+    fu_c0 = c0; fu_c1 = c1; fu_t0 = t0; fu_t1 = t1; fu_hit = 1;
+}
 
 /* the first code of a start: a read of word 9 of sector 7 (a torn word of a power cut) */
 #define WORD8 0x2401F100u
@@ -389,6 +406,41 @@ static uint16_t command(uint8_t *d, uint16_t len)
         put_be(&d[2], done ? 0u : 1u); put_be(&d[6], dr); put_be(&d[10], isr); put_be(&d[14], st0);
         put_be(&d[18], (REG(0x40022008u) >> 2) & 1u);
         return 22;
+    }
+    if(d[1] == 'u' && len >= 3)
+    {
+        /* own test scaffolding (RM0468 basic timers TIM6 and TIM7, the DWT cycle counter) */
+        uint32_t n = d[2] ? d[2] : 20u, i, zc = 0, zt = 0, dcmin = 0xFFFFFFFFu, dcmax = 0, dtmin = 0xFFFFFFFFu, dtmax = 0;
+        uint32_t wakes = 0, back = 0, prev = 0;
+        if(n > 50u) n = 50u;
+        REG(0xE000EDFCu) |= 1u << 24;                       /* DEMCR TRCENA */
+        REG(0xE0001FB0u) = 0xC5ACCE55u;                     /* DWT_LAR */
+        REG(0xE0001000u) |= 1u;                             /* CYCCNTENA */
+        RCC_APB1LENR |= (1u << 4) | (1u << 5);              /* TIM6EN, TIM7EN */
+        T6(0x00) = 0; T6(0x28) = 0; T6(0x2C) = 0xFFFFu; T6(0x14) = 1; T6(0x10) = 0; T6(0x00) = 1;
+        nvic_enable(55);
+        irq_on();
+        for(i = 0; i < n; i++)
+        {
+            fu_hit = 0;
+            T7(0x00) = 0; T7(0x28) = 63; T7(0x2C) = 149; T7(0x14) = 1; T7(0x10) = 0; T7(0x0C) = 1;
+            T7(0x00) = (1u << 3) | 1u;                      /* OPM, CEN */
+            for(uint32_t w = 0; !fu_hit && w < 1000u; w++) { __asm volatile ("wfi"); wakes++; }
+            if(!fu_hit) break;
+            uint32_t dc = fu_c1 - fu_c0, dt = (fu_t1 - fu_t0) & 0xFFFFu;
+            if(i > 0 && (int32_t)(fu_c0 - prev) <= 0) back++;   /* this handler's first read not after the last one */
+            prev = fu_c1;
+            if(dc == 0) zc++;
+            if(dt == 0) zt++;
+            if(dc < dcmin) dcmin = dc;
+            if(dc > dcmax) dcmax = dc;
+            if(dt < dtmin) dtmin = dt;
+            if(dt > dtmax) dtmax = dt;
+        }
+        T7(0x0C) = 0; T7(0x00) = 0;
+        put_be(&d[2], i); put_be(&d[6], zc); put_be(&d[10], zt); put_be(&d[14], dcmin); put_be(&d[18], dcmax);
+        put_be(&d[22], dtmin); put_be(&d[26], dtmax); put_be(&d[30], wakes); put_be(&d[34], back);
+        return 38;
     }
     if(d[1] == 'w' && len >= 11)
     {
@@ -763,7 +815,7 @@ int main(void)
         rd((uint16_t)(rxrd + 8), (uint8_t)(sb + 2), data, len);
         wr16(0x0028, sb, (uint16_t)(rxrd + 8 + len));
         wr8(0x0001, sb, 0x40);            // RECV
-        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd' || data[1] == 'm' || data[1] == 'k' || data[1] == 'v')) len = command(data, len);
+        if(len >= 2 && data[0] == 'F' && ((data[1] >= 'A' && data[1] <= 'Z') || data[1] == 'p' || data[1] == 'x' || data[1] == 'y' || data[1] == 'z' || data[1] == 'b' || data[1] == 'q' || data[1] == 'g' || data[1] == 'a' || data[1] == 's' || data[1] == 'c' || data[1] == 'w' || data[1] == 'r' || data[1] == 'd' || data[1] == 'm' || data[1] == 'k' || data[1] == 'v' || data[1] == 'u')) len = command(data, len);
         sb = (uint8_t)(1 + 4 * us);       // FO moves the command socket to 1
         wr(0x000C, sb, hdr, 4);           // DIPR = sender
         wr(0x0010, sb, &hdr[4], 2);       // DPORT = sender port

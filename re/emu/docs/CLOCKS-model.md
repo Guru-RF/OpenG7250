@@ -106,7 +106,18 @@ point (2026-12-30: a base each instance kept from its own reads put a rarely rea
 TIM6 12 us ahead of TIM2 in tim6_test; with the sync point every pair agrees, and
 TIM2's lead is 9.6 us mean, 20.8 us at most, under the 100 us quantum). Before the
 first sync, or across a core clock change, the lowest (instructions - MIPS x synced
-time) the instance has seen is the fallback. A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
+time) the instance has seen is the fallback.
+After an idle wait (2026-12-30, 7cb933ef's DL1 fault 19: the core ran 7 instructions after
+a sync, waited in WFI with no instruction, and the time source went 41 us on to the
+interrupt without a sync hook) the core time from the sync point fell below the synced
+time, every read took the synced time, which stands still until the next sync, and
+CYCCNT and TIM6 read equal across the handler. So the sync point's time is the later of
+the hooked sync time and the time source's present time, and the instructions since the
+sync point count from there. This overstates the core time by the instructions run before
+the wait (7 there, 0.1 us), until the synced time passes it: at the next sync a core time
+already given that is later than the synced time is kept as the new sync point's time, so
+the reads never go back. T-EMU-96 (net_test's Fu: TIM7 interrupts waited for in WFI, two
+CYCCNT and TIM6 reads in each handler) checks both directions. A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
 clock source, in kernel clocks, to the synced count and holds the result below the
 next event, so a read never shows a wrap or a match whose event has not run and CNT
 and SR agree; the events, their times and every register write keep the synced

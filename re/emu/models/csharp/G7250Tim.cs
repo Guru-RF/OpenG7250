@@ -131,7 +131,7 @@ namespace Antmicro.Renode.Peripherals.Timers
         // sync point; the core's time at a read is that time plus (instructions since) / MIPS. Without the hook (or
         // before its first call, or across a core clock change) the lowest (instructions - MIPS x synced) seen, as before.
         private readonly object syncLock = new object();
-        private double syncIns, syncUs, syncMips;
+        private double syncIns, syncUs, syncMips, seenSyncedUs;
         private bool syncValid, syncHookTried;
         private void EnsureSyncHook()
         {
@@ -156,19 +156,34 @@ namespace Antmicro.Renode.Peripherals.Timers
                     if(instrProp == null || mipsProp == null) return;
                     double ins = Convert.ToDouble(instrProp.GetValue(c)), mips = Convert.ToDouble(mipsProp.GetValue(c));
                     double t = machine.LocalTimeSource.ElapsedVirtualTime.TotalMicroseconds;
-                    lock(syncLock) { syncIns = ins; syncUs = t; syncMips = mips; syncValid = mips > 0; }
+                    lock(syncLock)
+                    {
+                        // never backwards (gate, 2026-12-30): the time the reads gave at this sync's instruction count,
+                        // from the old sync point, if later than the synced time; the core time goes on from there
+                        // until the synced time passes it
+                        double p = -1;
+                        if(syncValid && mips == syncMips && ins >= syncIns) p = Math.Max(syncUs, seenSyncedUs) + (ins - syncIns) / mips;
+                        syncIns = ins; syncUs = Math.Max(t, p); syncMips = mips; syncValid = mips > 0;
+                    }
                     return;
                 }
             }
             catch(Exception) { }
         }
-        // the core's time in us from the last sync point, or -1 if not known
-        private double SyncCoreUs(double ins, double mips)
+        // the core's time in us from the last sync point, or -1 if not known. The sync point's time is the later of the
+        // hooked sync time and the time source's present time (2026-12-30, 7cb933ef's fault 19 through the coordinator: the
+        // core ran 7 instructions after a sync, then waited for an interrupt with no instruction, and the time source went
+        // 41 us on to the interrupt without a sync; the core time from the sync point was then below the synced time, every
+        // read took the synced time, which stands still until the next sync, and CYCCNT and TIM6 read equal across the
+        // handler: DL1's 0-cycle span). The instructions since the sync point count from that later time; it overstates
+        // the time by the instructions run before the wait, until the next sync.
+        private double SyncCoreUs(double ins, double mips, double synced)
         {
             lock(syncLock)
             {
                 if(!syncValid || mips != syncMips || ins < syncIns) return -1;
-                return syncUs + (ins - syncIns) / mips;
+                if(synced > seenSyncedUs) seenSyncedUs = synced;
+                return Math.Max(syncUs, synced) + (ins - syncIns) / mips;
             }
         }
         // the core's lead over the synced time, in us (0 when the access does not come from the core)
@@ -185,7 +200,7 @@ namespace Antmicro.Renode.Peripherals.Timers
             EnsureSyncHook();
             double off = ins - mips * synced;
             if(off < coreBase) coreBase = off;
-            double core = SyncCoreUs(ins, mips);
+            double core = SyncCoreUs(ins, mips, synced);
             if(core < 0) core = (ins - coreBase) / mips;
             double lead = core - synced;
             return lead > 0 ? lead : 0;

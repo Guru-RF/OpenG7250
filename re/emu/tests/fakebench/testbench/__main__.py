@@ -4560,6 +4560,48 @@ def run_test(tid, ep):
         out.append(check("refused: a non-code address, keyed not boolean, two starts, two ends, an end before the start, an unknown "
                          "argument, read not alone", all(b.get("ok") is False for b in bad), str(bad)[:700]))
         return out
+    if tid == "T-EMU-96":
+        # the core time after an idle wait (2026-12-30, 7cb933ef's fault 19 through the coordinator, gate's two
+        # directions): net_test's Fu n waits in WFI for n TIM7 one-pulse interrupts about 150 us apart and reads CYCCNT
+        # and TIM6 twice in each handler around a short loop. Strictly increasing: no pair of reads equal (CYCCNT or
+        # TIM6). Never backwards: no handler's first CYCCNT read at or before the last handler's second read.
+        h = ep["hosts"][0]
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.bind((h["bind"], h["ports"][0] + 56))   # its own offset (+55 is T-EMU-95's)
+        sk.settimeout(1.0)
+        pc0 = ctl.op("power.cycle")
+        d0, _ = echo(ep, 0, c, b"wakeread-before", wait=60.0)
+
+        def fu(n, wait=60.0):
+            t0 = time.time()
+            while time.time() - t0 < wait:
+                sk.sendto(b"Fu" + bytes([n]), addr(c))
+                try:
+                    d = sk.recv(2048)
+                    if d[:2] == b"Fu" and len(d) >= 38:
+                        return [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range(9)]
+                except socket.timeout:
+                    pass
+            return None
+
+        out = []
+        runs = [fu(40), fu(40)]
+        out.append(check("power.cycle first; Fu answered twice (40 TIM7 interrupts each, each waited for in WFI)", pc0.get("ok")
+                         and d0 == b"wakeread-before" and all(r is not None and r[0] == 40 and r[7] >= 40 for r in runs),
+                         "%r %r" % (d0, runs)))
+        ok = [r for r in runs if r is not None]
+        out += [check("strictly increasing: no handler reads CYCCNT equal twice around its loop (min span 1 cycle or more)",
+                      len(ok) == 2 and all(r[1] == 0 and r[3] > 0 for r in ok), "zero spans %s, min %s, max %s cycles"
+                      % ([r[1] for r in ok], [r[3] for r in ok], [r[4] for r in ok])),
+                check("strictly increasing: no handler reads TIM6 equal twice around its loop", len(ok) == 2
+                      and all(r[2] == 0 and r[5] > 0 for r in ok), "zero spans %s, min %s, max %s ticks"
+                      % ([r[2] for r in ok], [r[5] for r in ok], [r[6] for r in ok])),
+                check("never backwards: each handler's first CYCCNT read after the last handler's second", len(ok) == 2
+                      and all(r[8] == 0 for r in ok), "back %s" % [r[8] for r in ok]),
+                check("the spans plausible: CYCCNT under 2000 cycles and TIM6 under 2000 ticks around a 20-step loop",
+                      len(ok) == 2 and all(r[4] < 2000 and r[6] < 2000 for r in ok), "max %s cycles, %s ticks"
+                      % ([r[4] for r in ok], [r[6] for r in ok]))]
+        return out
     if tid == "T-EMU-89":
         # a real watchdog expiry under the hardware trace (2026-12-22, G7250_WDT_SNAPSHOT's extra expiry state):
         # net_test starts the watchdog (FW, 0.5 s, not fed) and it runs out; the trace has the reset with cause wdt.
