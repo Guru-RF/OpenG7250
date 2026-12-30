@@ -160,31 +160,56 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
 }
 
 /// DL1: the slice the times are kept for (the backstop's counter), the service's time and the
-/// vector's, us, and the entry's TIM6 time. Written only by EXTI15_10's handlers, which do not
-/// nest with themselves.
+/// vector's, us. Written only by EXTI15_10's handlers, which do not nest with themselves.
 static DL1_SLICE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static DL1_SVC_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static DL1_BUSY_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static DL1_T0: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Set once a vector's span read 0 cycles (fpga_gate::drdy_cycles_us: the cycle counter off or
+/// stopped, the span counted as the cap); the console says so once ([`dl1_report`]).
+static DL1_CLOCK_STOPPED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// DL1: EXTI15_10's entry (wakes.rs ExtiEnter, the vector's first handler), its TIM6 time.
+/// The core cycles a microsecond, from the clock tree the firmware sets (console::CORE_HZ:
+/// SYSCLK the HSI, 64 MHz, undivided, no PLL, no HSE and so no clock security fallback;
+/// forbidden.rs checks it against main.rs clock_config). The vector's time is DWT cycles over it.
+const DL1_CYCLES_PER_US: u32 = g7250_board::console::CORE_HZ / 1_000_000;
+const _: () = assert!(DL1_CYCLES_PER_US * 1_000_000 == g7250_board::console::CORE_HZ && DL1_CYCLES_PER_US != 0);
+
+/// DL1: `cycles` of the DWT cycle counter as the vector's us (fpga_gate::drdy_cycles_us), the
+/// counter's stop flagged once.
 #[inline(always)]
-pub fn dl1_enter() {
-    DL1_T0.store(crate::backstop::tim6_us(), Ordering::Relaxed);
+fn dl1_cycles_us(cycles: u32) -> u32 {
+    if cycles == 0 {
+        DL1_CLOCK_STOPPED.store(true, Ordering::Relaxed);
+    }
+    g7250_safety::fpga_gate::drdy_cycles_us(cycles, DL1_CYCLES_PER_US)
 }
 
-/// DL1: the entry's time so far, us, from [`dl1_enter`].
+/// DL1: the entry's time so far, us: the DWT cycles since ExtiEnter's read (wakes.rs, the
+/// vector's first handler), read wrapping. No TIM6 read: the slices alone are on TIM6's 1 ms (the
+/// backstop's counter), and an entry's span is wholly on the cycle counter.
 #[inline(always)]
 fn dl1_entry_us() -> u32 {
-    g7250_safety::fpga_gate::drdy_spent_us(DL1_T0.load(Ordering::Relaxed), crate::backstop::tim6_us())
+    dl1_cycles_us(g7250_board::flash::cycles_now().wrapping_sub(crate::wakes::exti_enter_cycles()))
 }
 
-/// DL1: EXTI15_10's leave (wakes.rs ExtiLeave, the vector's last handler): the entry's time, from
-/// [`dl1_enter`], added to the vector's (fpga_gate::drdy_leave), whether it served, shed or took
-/// line 13 alone; the service's 0 if the entry ended in a new slice.
+/// Once a second (main.rs, after the roll): if a vector's span read 0 cycles (the cycle counter
+/// off or stopped; the span counted at the cap), one console line, once a power-on. Out of line
+/// and short: the flash budget.
+#[inline(never)]
+pub fn dl1_report() {
+    static SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DL1_CLOCK_STOPPED.load(Ordering::Relaxed) && !SAID.swap(true, Ordering::Relaxed) {
+        g7250_board::console::write_bytes(b"dl1: cycle counter stopped\r\n");
+    }
+}
+
+/// DL1: EXTI15_10's leave (wakes.rs ExtiLeave, the vector's last handler): the entry's time, the
+/// DWT `cycles` ExtiLeave read from ExtiEnter's, added to the vector's (fpga_gate::drdy_leave),
+/// whether it served, shed or took line 13 alone; the service's 0 if the entry ended in a new
+/// slice. The slice is the backstop's counter at the leave, as before.
 #[inline(always)]
-pub fn dl1_leave() {
-    let (slice, svc, busy) = g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed), dl1_entry_us());
+pub fn dl1_leave(cycles: u32) {
+    let (slice, svc, busy) = g7250_safety::fpga_gate::drdy_leave(crate::backstop::counter(), DL1_SLICE.load(Ordering::Relaxed), DL1_SVC_US.load(Ordering::Relaxed), DL1_BUSY_US.load(Ordering::Relaxed), dl1_cycles_us(cycles));
     DL1_SLICE.store(slice, Ordering::Relaxed);
     DL1_SVC_US.store(svc, Ordering::Relaxed);
     DL1_BUSY_US.store(busy, Ordering::Relaxed);

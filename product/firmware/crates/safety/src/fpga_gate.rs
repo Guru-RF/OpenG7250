@@ -179,6 +179,17 @@ pub const fn drdy_spent_us(t0: u32, t1: u32) -> u32 {
     if t1 >= t0 { t1 - t0 } else { t1 + DRDY_SLICE_US - t0 }
 }
 
+/// An entry's time from the DWT cycle counter, us: `cycles` read wrapping (the board's
+/// ExtiEnter to ExtiLeave, or to a second block's test), at `per_us` core cycles a microsecond
+/// (the clock tree's: board console::CORE_HZ, SYSCLK the HSI undivided), rounded to the nearest
+/// us. A span of 0 cycles cannot be an entry (its handlers take hundreds): the counter is off,
+/// stopped or reset (TRCENA cleared, a debugger, a DWT reset), so it is taken as the cap, the
+/// vector's worst case, never as no time (the edges after it shed until the bucket drains); the
+/// board flags it once. Fail-safe and the same unit as TIM6's us (gate on the DWT step).
+pub const fn drdy_cycles_us(cycles: u32, per_us: u32) -> u32 {
+    if cycles == 0 { DRDY_VECTOR_CAP_US } else { cycles.saturating_add(per_us / 2) / per_us }
+}
+
 /// At EXTI15_10's leave (board rx.rs dl1_leave, from ExtiLeave): the entry's whole time `spent_us`
 /// (ExtiEnter's TIM6 time to ExtiLeave's) added to the vector's, for every entry, served, shed or
 /// line 13's alone, so the cap bounds the vector, not only its services (emu's T-B6-09 on
@@ -837,6 +848,103 @@ mod dl1_tests {
             assert_eq!(new(true), old(true), "a second edge: the cap decides ({busy}, {entry_us})");
             assert_eq!(new(true), busy + entry_us < DRDY_VECTOR_CAP_US);
         }
+    }
+
+    /// The DWT step (gate's (1) to (3)): the vector's time from the cycle counter. A span of 0
+    /// cycles (the counter off or stopped) is the cap, never no time; the rest rounded to the
+    /// nearest us at 64 cycles a us; differences taken wrapping across the counter's 2^32.
+    #[test]
+    fn the_vectors_time_from_the_cycle_counter_is_fail_safe_rounded_and_wraps() {
+        const PER_US: u32 = 64;
+        assert_eq!(drdy_cycles_us(0, PER_US), DRDY_VECTOR_CAP_US, "a stopped counter: the cap, not 0");
+        let (ok, ..) = drdy_admit(9, 9, 0, drdy_leave(9, 9, 0, 0, drdy_cycles_us(0, PER_US)).2);
+        assert!(!ok, "after a stopped span the next edge is shed, as at the cap");
+        assert_eq!((drdy_cycles_us(1, PER_US), drdy_cycles_us(31, PER_US), drdy_cycles_us(32, PER_US), drdy_cycles_us(64, PER_US), drdy_cycles_us(705, PER_US)), (0, 0, 1, 1, 11));
+        assert_eq!(drdy_cycles_us(u32::MAX, PER_US), u32::MAX / PER_US, "no overflow at the top");
+        // Across the wrap: ExtiEnter at 2^32 - 50, ExtiLeave 30 cycles past 0.
+        let (enter, leave) = (u32::MAX - 49, 30u32);
+        assert_eq!(leave.wrapping_sub(enter), 80);
+        assert_eq!(drdy_cycles_us(leave.wrapping_sub(enter), PER_US), 1);
+        for k in [1u32, 63, 64, 1000, 64_000, 1 << 20] {
+            for at in [0u32, u32::MAX - k / 2, u32::MAX] {
+                assert_eq!(at.wrapping_add(k).wrapping_sub(at), k, "a span of {k} cycles from {at}");
+            }
+        }
+    }
+
+    /// The DWT step's differential test (gate's (1)): 040ac513's accounting timed on TIM6 and this
+    /// one timed on the cycle counter, side by side over generated entries on one true clock of
+    /// core cycles (slices from the backstop's 1 ms in both): each entry's time differs by at most
+    /// 1 us (TIM6's whole-us difference against the cycles rounded), the vector's kept time by at
+    /// most 1 us an entry since both buckets were last empty, and an admit or second-block decision differs
+    /// only where one side's time is that close to the budget or the cap.
+    #[test]
+    fn the_cycle_counted_vector_decides_as_the_tim6_counted_one_within_its_rounding() {
+        use dl1_040ac513 as o;
+        const PER_US: u64 = 64;
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let (mut entries, mut differ, mut storms) = (0u64, 0u64, 0u64);
+        for run in 0..200u64 {
+            let mut c: u64 = rnd(64_000_000);
+            let (mut a, mut b) = ((0u32, 0u32, 0u32), (0u32, 0u32, 0u32));
+            let mut since_carry = 0u32;
+            let storm = run % 4 == 3;
+            storms += storm as u64;
+            for _ in 0..2000 {
+                let slice = |c: u64| (c / (PER_US * 1000)) as u32;
+                let tim = |c: u64| ((c / PER_US) % 1000) as u32;
+                // Under 1 ms an entry (TIM6's wrap): a storm's entries 470 to 985 us.
+                let cost = if storm { 30_000 + rnd(33_000) } else { 300 + rnd(1200) };
+                let (enter, leave) = (c, c + cost);
+                let (ok_a, sa, va, ba) = o::admit(slice(enter), a.0, a.1, a.2);
+                let (ok_b, sb, vb, bb) = drdy_admit(slice(enter), b.0, b.1, b.2);
+                // The rounding adds up from the last time both buckets were empty.
+                if ba == 0 && bb == 0 {
+                    since_carry = 0;
+                }
+                since_carry += 1;
+                let close = |x: u32, lim: u32| x.abs_diff(lim) <= since_carry + 1;
+                if ok_a != ok_b {
+                    differ += 1;
+                    assert!(close(ba, DRDY_VECTOR_CAP_US) || close(bb, DRDY_VECTOR_CAP_US), "an admit differs only at the cap: {ba} {bb}");
+                }
+                let spent_a = o::spent_us(tim(enter), tim(leave));
+                let spent_b = drdy_cycles_us((leave - enter) as u32, PER_US as u32);
+                assert!(spent_a.abs_diff(spent_b) <= 1, "{cost} cycles: TIM6 {spent_a} us, cycles {spent_b} us");
+                a = o::leave(slice(leave), sa, va, ba, spent_a);
+                b = drdy_leave(slice(leave), sb, vb, bb, spent_b);
+                assert_eq!((a.0, a.1), (b.0, b.1), "the slice and the service's time (on TIM6 in both)");
+                assert!(a.2.abs_diff(b.2) <= since_carry + 1 || a.2.min(b.2) >= DRDY_VECTOR_CAP_US, "the vector's kept time within the slice's rounding: {} {}", a.2, b.2);
+                entries += 1;
+                c = leave + if rnd(40) == 0 { 64_000 * (1 + rnd(5)) } else { 1344 };
+            }
+        }
+        assert!(entries > 0 && storms > 0, "{entries} entries, {storms} storm runs");
+        assert!(differ * 100 < entries, "decisions differ in under 1 % of entries, each at the cap: {differ} of {entries}");
+        // An entry of 1 ms or more: TIM6's counter wraps each ms, so 040ac513 read it short by
+        // whole ms (1029 us as 29); the cycle counter reads it whole, so the cap sees it.
+        for us in [1_000u64, 1_029, 1_500, 2_999] {
+            let (enter, leave) = (12_345u64, 12_345 + us * PER_US);
+            let tim = |c: u64| ((c / PER_US) % 1000) as u32;
+            assert!(o::spent_us(tim(enter), tim(leave)) < 1_000, "TIM6 reads {us} us short");
+            assert_eq!(drdy_cycles_us((leave - enter) as u32, PER_US as u32), us as u32, "the cycles read {us} us whole");
+        }
+    }
+
+    /// Gate's (6) for 99e5f0af: with the reader off (n 0, a stop under way) a pending edge is
+    /// cleared at the first look, not served, before the second block's test is reached (rx.rs:
+    /// the test is under `serve`); a second edge then is cleared the same way.
+    #[test]
+    fn with_the_reader_off_a_pending_edge_is_cleared_unserved_before_any_cap_test() {
+        assert_eq!(drdy_first(true, false), (false, true), "pending, reader off: cleared, not served");
+        assert_eq!(drdy_first(false, false), (false, false));
+        assert_eq!(drdy_first(true, true), (true, true));
     }
 
     /// emu-ddc0's costs at 192 kS/s (4 samples a DRDY), counted on its images (.work

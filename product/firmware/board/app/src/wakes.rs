@@ -163,16 +163,22 @@ static EXTI_ENTER: AtomicU32 = AtomicU32::new(0);
 static EXTI_CYCLES: AtomicU32 = AtomicU32::new(0);
 
 /// Bound first to EXTI15_10 (net.rs), before the DRDY handler: the vector's entry time. Reads the
-/// cycle counter and TIM6's counter (DL1's whole-vector time, rx.rs dl1_enter) only; no pending
+/// cycle counter (the load line's EXTI15_10 time and DL1's whole-vector time, rx.rs dl1_leave) only; no pending
 /// bit, mask or line is touched, so DrdyHandler's first look at line 10 is as before.
 pub struct ExtiEnter;
 
 impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::typelevel::EXTI15_10> for ExtiEnter {
     unsafe fn on_interrupt() {
+        // DL1: the vector's time counts from here too, in these cycles (rx.rs dl1_entry_us and
+        // dl1_leave; no TIM6 read of its own).
         EXTI_ENTER.store(g7250_board::flash::cycles_now(), Relaxed);
-        // DL1: the vector's time counts from here (rx.rs dl1_enter).
-        crate::rx::dl1_enter();
     }
+}
+
+/// ExtiEnter's cycle counter read in this entry (DL1's vector time, rx.rs dl1_entry_us).
+#[inline(always)]
+pub fn exti_enter_cycles() -> u32 {
+    EXTI_ENTER.load(Relaxed)
 }
 
 /// Bound last to EXTI15_10 (net.rs), after Ch394IntHandler: one entry and its cycles. A second
@@ -184,8 +190,9 @@ impl embassy_stm32::interrupt::typelevel::Handler<embassy_stm32::interrupt::type
         let c = g7250_board::flash::cycles_now().wrapping_sub(EXTI_ENTER.load(Relaxed));
         EXTI_CYCLES.fetch_add(c, Relaxed);
         WAKES[Task::Exti as usize].fetch_add(1, Relaxed);
-        // DL1: the whole entry's time to the slice's, shed entries included (rx.rs dl1_leave).
-        crate::rx::dl1_leave();
+        // DL1: the whole entry's time to the slice's, shed entries included, in the same cycles
+        // (rx.rs dl1_leave).
+        crate::rx::dl1_leave(c);
     }
 }
 

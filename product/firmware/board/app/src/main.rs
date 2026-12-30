@@ -989,6 +989,7 @@ async fn main(spawner: Spawner) {
         }
         let t0 = crate::now();
         wakes::roll();
+        rx::dl1_report();
         n += 1;
         // Here too, not only in the network task, so that it also holds when the network never
         // comes up.
