@@ -37,6 +37,14 @@ const AUTH_FAIL_HOSTS: usize = 16;
 
 /// `GET_STATS` counters (Table M-1: name, u64): first those of Table M-6 in its order, every one
 /// also at 0 (0074), then this firmware's own.
+///
+/// Gaps read on the image's own clocks (gate 605 N1): `hp_gap_max_us`, `hp_gap_beside_us`,
+/// `limits_gap_max_us`, `drdy_gap_max_us` and `wdg_gap_max_ms` time stretches that can span a
+/// sleep (the executor's WFE, between interrupts). On the emulator a read after a wake lags true
+/// time by at most min(the wait, the instructions since the wake over its MIPS), in the short
+/// direction, until its next sync. So a gap that spans a wait can read short by up to that
+/// bound there: a row judging one of these on the emulator reads it on virtual time (hw.pcgap)
+/// or allows the bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub mgmt_requests: u64,
@@ -69,11 +77,12 @@ pub struct Stats {
     /// not measured (fw-m2's I2).
     pub idle_pass_max_us: u64,
     /// The longest stretch between two checks of port 1027 while a session runs with no DUC
-    /// stream, µs (B2.3 "High Priority bursts": under 2 ms; 0054; session::GapMeter).
+    /// stream, µs (B2.3 "High Priority bursts": under 2 ms; 0054; session::GapMeter). On the
+    /// emulator, read on virtual time or with the wake lag allowed ([`Stats`]; gate 605 N1).
     pub hp_gap_max_us: u64,
     /// The same, for stretches that end beside a DUC stream, µs (`GET_STATS` and load line name
     /// `hp_gap_beside_us`; B2.3 "Beside a DUC stream": under 10 ms; 4358a9a0, 0143;
-    /// session::GapMeter::duc_max_us).
+    /// session::GapMeter::duc_max_us). On the emulator, as `hp_gap_max_us` ([`Stats`]).
     pub hp_gap_duc_max_us: u64,
     /// The CH394's polls that took g7250_ch394::LONG_POLL_READS (50) reads or more since start,
     /// `Stuck` included (the driver's `long_polls`): a chip-side stall, told apart from CPU load
@@ -86,7 +95,8 @@ pub struct Stats {
     pub spi_dma_stuck: u64,
     /// The longest gap between two limits steps while armed or keyed since the last load line,
     /// us (telemetry::LimitsGap; gate on the net-task sections). On the load line's end only, as
-    /// `limits_gap_max_us`; not in GET_STATS (Table M-6 at its cap).
+    /// `limits_gap_max_us`; not in GET_STATS (Table M-6 at its cap). On TIM6; on the emulator,
+    /// read on virtual time or with the wake lag allowed ([`Stats`]; gate 605 N1).
     pub limits_gap_max_us: u64,
     /// Datagrams not sent because the previous send on their socket was still in its ARP
     /// (dropped, not queued; 0054).
@@ -109,13 +119,18 @@ pub struct Stats {
     pub console_dropped: u64,
     /// The longest time between two DRDY services of one run since power-on, µs
     /// (ddc::DrdyWatch::gap_max_us; openg7250's go, 11 Dec): less the DRDY period, the most a
-    /// service was held off. 0 while the reader never ran.
+    /// service was held off. 0 while the reader never ran. On the emulator, read on virtual time
+    /// or with the wake lag allowed ([`Stats`]; gate 605 N1).
     pub drdy_gap_max_us: u64,
     /// The longest time between two refreshes of the MCU watchdog (IWDG) since start, ms: the
     /// watchdog task's period (250 ms) when nothing starves it; near the IWDG's 2000 ms means a
     /// task held the executor (emu's 0142 runs; openg7250's go, 15 Dec). Every refresh counts:
     /// the watchdog task's and the flash wait loop's (g7250_safety::wdg_gap), so flash work shows
-    /// only its unfed stretch (past the give-up), not the whole step.
+    /// only its unfed stretch (past the give-up), not the whole step. On the DWT cycle counter
+    /// (g7250_safety::wdg_gap), which on the Cortex-M7 may stop in sleep while the core clock is
+    /// gated: on the radio a gap the core slept through can read short by the time it slept,
+    /// so this row is a lower bound there, not the gap. On the emulator, read on virtual time or
+    /// with the wake lag allowed ([`Stats`]; gate 605 N1).
     pub wdg_gap_max_ms: u64,
     /// High Priority packets read from port 1027, from any source, before the owner check
     /// (B2.3; 0058).

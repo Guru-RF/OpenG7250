@@ -1336,7 +1336,7 @@ impl P2 {
         // step_tick_limits_us each, measured on emu), about 3.2 ms plus the ticks unloaded and
         // twice that under a 51 % DRDY load: under 10 ms while each tick stays under about 0.6
         // ms loaded; GET_STATS hp_gap_beside_us on this tree measures it (emu, before a keying
-        // build).
+        // build; read on virtual time or with the wake lag allowed, gate 605 N1, mgmt::Stats).
         for i in 0..packets {
             if i != 0 {
                 self.slot_tick(chip);

@@ -13,6 +13,11 @@
 //! the IWDG's timeout, so a wrapping difference is exact for every gap that does not end in a
 //! watchdog reset. `refreshed` is `#[inline(always)]`: the flash routines run from RAM with
 //! interrupts masked and must not call into flash (board/check-ramfunc.sh).
+//!
+//! The counter may stop in sleep on the Cortex-M7 (the core clock gated), and the watchdog task
+//! sleeps between its refreshes: on the radio a gap the core slept through reads short by the
+//! time it slept, so the figure is a lower bound of the gap there (gate 605 N1; DL1's spans, on
+//! the same counter, have no sleep in them: board/check-no-sleep-in-handler.py).
 
 /// The tracker: the last refresh and the longest gap so far, in cycles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
