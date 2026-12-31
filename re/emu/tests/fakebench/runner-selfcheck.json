@@ -968,7 +968,7 @@
   },
   {
    "id": "T-EMU-96",
-   "title": "the core time after an idle wait: net_test's Fu waits in WFI for TIM7 interrupts and reads CYCCNT and TIM6 twice in each handler; no pair equal (strictly increasing), no handler's first CYCCNT read at or before the last handler's second (never backwards); TIM2 read after each TIM6 read, TIM2 minus TIM6 the same within 32 ticks (one core time for two timer instances)",
+   "title": "the core time after an idle wait: net_test's Fu waits in WFI for TIM7 interrupts and reads CYCCNT and TIM6 twice in each handler; no pair equal (strictly increasing), no handler's first CYCCNT read at or before the last handler's second (never backwards); TIM2 read after each TIM6 read, TIM2 minus TIM6 the same within 32 ticks (one core time for two timer instances), also after waits polling TIM2 alone with TIM6 read only in the pairs",
    "reqs": [
     "runner"
    ],

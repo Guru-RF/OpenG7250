@@ -4578,6 +4578,9 @@ def run_test(tid, ep):
         # tim6_test's TIM6 span differed from TIM2's in one pair): the handler reads TIM2 right after each TIM6 read
         # (the same kernel clock); TIM2 minus TIM6 stays within 32 ticks (0.5 us) of the first read's over all of them
         # (a TIM6 read in the last 4096 ticks before its wrap left out: a read there may be held below the update).
+        # The polled round (2026-12-31, the coordinator: on e0851993's per-instance models the side-by-side reads above
+        # passed too): after the interrupts, n times a busy wait of about 137 us on TIM2 alone, then a TIM6 and TIM2 pair
+        # with interrupts off, as tim6_test does; TIM2 minus TIM6 within the same 32 ticks of the same first read.
         h = ep["hosts"][0]
         sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sk.bind((h["bind"], h["ports"][0] + 56))   # its own offset (+55 is T-EMU-95's)
@@ -4591,9 +4594,10 @@ def run_test(tid, ep):
                 sk.sendto(b"Fu" + bytes([n]), addr(c))
                 try:
                     d = sk.recv(2048)
-                    if d[:2] == b"Fu" and len(d) >= 50:
-                        v = [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range(12)]
-                        return v[:9] + [x - (1 << 32) if x >= 1 << 31 else x for x in v[9:11]] + v[11:]
+                    if d[:2] == b"Fu" and len(d) >= 62:
+                        v = [int.from_bytes(d[2 + 4 * i:6 + 4 * i], "big") for i in range(15)]
+                        sg = lambda x: x - (1 << 32) if x >= 1 << 31 else x
+                        return v[:9] + [sg(v[9]), sg(v[10]), v[11], sg(v[12]), sg(v[13]), v[14]]
                 except socket.timeout:
                     pass
             return None
@@ -4619,7 +4623,12 @@ def run_test(tid, ep):
                       "first (60 or more reads used)", len(ok) == 2 and all(r[11] >= 60 and -32 <= r[9] and r[10] <= 32
                                                                            for r in ok),
                       "deviation min %s, max %s ticks, reads used %s" % ([r[9] for r in ok], [r[10] for r in ok],
-                                                                          [r[11] for r in ok]))]
+                                                                          [r[11] for r in ok])),
+                check("one core time with TIM2 polled and TIM6 read rarely: after each 137 us wait on TIM2, TIM2 minus TIM6 "
+                      "within 32 ticks of the first read (30 or more pairs used)", len(ok) == 2
+                      and all(r[14] >= 30 and -32 <= r[12] and r[13] <= 32 for r in ok),
+                      "deviation min %s, max %s ticks, pairs used %s" % ([r[12] for r in ok], [r[13] for r in ok],
+                                                                         [r[14] for r in ok]))]
         return out
     if tid == "T-EMU-89":
         # a real watchdog expiry under the hardware trace (2026-12-22, G7250_WDT_SNAPSHOT's extra expiry state):

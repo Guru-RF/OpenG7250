@@ -459,11 +459,34 @@ static uint16_t command(uint8_t *d, uint16_t len)
                 nv++;
             }
         }
-        T7(0x0C) = 0; T7(0x00) = 0; T2(0x00) = 0;
+        T7(0x0C) = 0; T7(0x00) = 0;
+        /* the polled round (2026-12-31, the coordinator: the reads above take TIM2 and TIM6 side by side, so a model
+         * whose timers keep their own sync point state passed them; tim6_test, which polls TIM2 in its waits and reads
+         * TIM6 only in its pairs, did not): n times a busy wait of about 137 us on TIM2 alone, then a TIM6 and TIM2
+         * pair with interrupts off; TIM2 minus TIM6 against the same first read as above (or this round's first) */
+        int32_t pvmin = 0x7FFFFFFF, pvmax = -0x7FFFFFFF;
+        uint32_t pv = 0;
+        for(uint32_t k = 0; k < n; k++)
+        {
+            uint32_t w0 = T2(0x24);
+            while(T2(0x24) - w0 < 137u * 64u) { }
+            __asm volatile ("cpsid i" ::: "memory");
+            uint32_t tq = T6(0x24) & 0xFFFFu, rq = T2(0x24);
+            irq_on();
+            if(tq >= 0xF000u) continue;
+            uint32_t o = (rq - tq) & 0xFFFFu;
+            if(nv == 0 && pv == 0) o0 = o;
+            int32_t dv = (int32_t)(int16_t)(uint16_t)(o - o0);
+            if(dv < pvmin) pvmin = dv;
+            if(dv > pvmax) pvmax = dv;
+            pv++;
+        }
+        T2(0x00) = 0;
         put_be(&d[2], i); put_be(&d[6], zc); put_be(&d[10], zt); put_be(&d[14], dcmin); put_be(&d[18], dcmax);
         put_be(&d[22], dtmin); put_be(&d[26], dtmax); put_be(&d[30], wakes); put_be(&d[34], back);
         put_be(&d[38], (uint32_t)dvmin); put_be(&d[42], (uint32_t)dvmax); put_be(&d[46], nv);
-        return 50;
+        put_be(&d[50], (uint32_t)pvmin); put_be(&d[54], (uint32_t)pvmax); put_be(&d[58], pv);
+        return 62;
     }
     if(d[1] == 'w' && len >= 11)
     {

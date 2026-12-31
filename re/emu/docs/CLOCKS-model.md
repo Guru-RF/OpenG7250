@@ -130,7 +130,7 @@ CYCCNT and TIM6 reads in each handler) checks both directions. The sync point is
 machine for every timer instance and the
 DWT model (2026-12-30, hds24: kept per instance, 46fec538's largest synced time seen moved
 only at that instance's own reads, and after an idle wait TIM6 and TIM2 gave two core times,
-one tim6_test pair 7 of 8); T-EMU-96 also reads TIM2 after each TIM6 read, and TIM2 minus TIM6 stays the same. A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
+one tim6_test pair 7 of 8); T-EMU-96 also reads TIM2 after each TIM6 read, and TIM2 minus TIM6 stays the same; read side by side that passed on the per-instance models too, so its polled round waits on TIM2 alone (about 137 us) and reads TIM6 only in a pair after it, as tim6_test does (2026-12-31: on e0851993's models TIM2 minus TIM6 moved 1600 to 5328 ticks, on 22a6b71e's at most 2). A CNT read (TIM2 to TIM7, TIM12 to TIM14) adds the core's lead over the
 clock source, in kernel clocks, to the synced count and holds the result below the
 next event, so a read never shows a wrap or a match whose event has not run and CNT
 and SR agree; the events, their times and every register write keep the synced
