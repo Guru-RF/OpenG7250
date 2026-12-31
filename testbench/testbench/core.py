@@ -581,6 +581,11 @@ def run_one(tid: str, ctx: Ctx) -> dict:
         res.update(status="error", reason=f"{type(e).__name__}: {e}")
     p2.Host.radio_clock = None
     p2.Host.time_scale = 1.0
+    try:  # gate 605 N1: the rows that judge a span across a WFI say on which clock (a note, no verdict change)
+        from .time_base_n1 import note
+        note(ctx, tid)
+    except Exception as e:  # noqa: BLE001 - the result is already judged
+        ctx.notes.append(f"gate 605 N1 note not added: {type(e).__name__}: {e}")
     try:  # (v1.11) nothing this test armed reaches the next one
         ctx.clear_armed("at the test end")
     except Exception as e:  # noqa: BLE001 - the result is already judged; say what was not cleared
