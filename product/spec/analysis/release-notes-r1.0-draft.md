@@ -14,7 +14,7 @@
   and 0134 after HIS 80 at his/next 4333c01a; updated 2026-12-22 for 0147 and 0148, and the same
   day for the firmware at fw/v2-m1 d0421b5a: section 4.5, PLAN 26; and for 0149 (a1): section 4.1;
   updated 2026-12-23 for fw/v2-m1 dedd9601 and 0150: section 4.5; updated 2026-12-24 for 0151,
-  MIT: section 6; updated 2026-12-28 for 0154 (a): section 2; updated 2026-12-27 for the unkeyed relays' state (A3.1b, until P-RF-1): section 4.1; updated 2026-12-27 for the counted run on 0cec9687: section 6; updated 2026-12-27 for fw/v2-m1 63ed54e0 and the 08e38ede set: section 6; updated 2026-12-27 for T-B10-51's fault and 440's withdrawal: section 6; updated 2026-12-27 for 0153 (a): section 2; updated 2026-12-27 for the emulator's test-method limits: section 4.6; updated 2026-12-27 for T-A3-81 (a) judged from the radio's arrival and T-B11-18's extra `rx_late`: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
+  MIT: section 6; updated 2026-12-28 for 0154 (a): section 2; updated 2026-12-31 for the sample-ready guard's no-sleep requirement (spec d16856a9) and `wdg_gap_max_ms` as a lower bound only: section 4.3; updated 2026-12-27 for the unkeyed relays' state (A3.1b, until P-RF-1): section 4.1; updated 2026-12-27 for the counted run on 0cec9687: section 6; updated 2026-12-27 for fw/v2-m1 63ed54e0 and the 08e38ede set: section 6; updated 2026-12-27 for T-B10-51's fault and 440's withdrawal: section 6; updated 2026-12-27 for 0153 (a): section 2; updated 2026-12-27 for the emulator's test-method limits: section 4.6; updated 2026-12-27 for T-A3-81 (a) judged from the radio's arrival and T-B11-18's extra `rx_late`: section 6; updated 2026-12-27 for DDC0 at 192 ksps beside an armed DUC stream: section 4.1; updated 2026-12-27 for emu's reruns on the cd323efe set: section 6; updated 2026-12-27 for fw/v2-m1 cd323efe and the widened keying stop: section 6; updated 2026-12-27 for fw/v2-m4 after 07d02618 and emu's reruns: section 6; updated 2026-12-27 for the unkey order found by emu on f3857a77: section 6; updated 2026-12-27 for fw-m4's note on `CLEAR_CALIBRATION`: section 4.3; updated 2026-12-26 for fw/v2-m1 371fe598 and the 660a2a4e count: section 6; updated 2026-12-26 for 0152 (b1) applied on the 660a2a4e count: sections 2, 4.1 and 6; updated 2026-12-26 for ON8ST's words of that day (0152 (b1) conditional, the spec 1.2 tag, ctl's licence by fw-m4): sections 2, 4.1 and 6; updated 2026-12-25 for 0152: the list of decisions, the DDC0 keyed paragraph and
   the open list; and the same day, section 6 against the branches: the dedd9601 count's
   firmware fixes and their rerun, the licence by branch, the TX path's state).
 - Sources: the spec at spec/draft 9b27f505, for 0147 and 0148 at the commit that adds this update (header, parts A and B, Annex P, Annex X1); design note
@@ -341,6 +341,14 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   `INTERNAL_ERROR` (class 2, cleared only by a reset) logged `keyed-stall`, and `TX_ARM_STATE`
   drop reason 5 `RESET`. It is a firmware defect to report, not your keyed timeout (reason 2)
   (A3.6 "Stall while keyed"; 0147).
+- If the time base of the sample-ready work guard stops (DL1; A3.10), the radio enters the fault
+  state with `INTERNAL_ERROR` (class 2, cleared only by a reset) logged `dl1-cycle-counter`: TX is
+  blocked, DDC0 stops until the reset with its losses in `rx_lost`, and the rest of receive and the
+  management channel go on. A radio that idles between interrupts cannot raise it: every span the
+  guard judges starts and ends inside one entry of the sample-ready handler, with no sleep of the
+  core (WFI or WFE) between, so a time base that stops while the core sleeps is never judged
+  (A3.10, spec d16856a9; verified by the image check and the source pin of fw/v2-m4 08fa2302).
+  Like `keyed-stall`, it is a fault to report.
 - The capability record is version 1.2, `cap_length` 208, with `ddc0_keyed_max` at 0xCF (B4.8;
   0142). A host reads `cap_length` and ignores registers beyond the fields it knows (B4.10).
 - While streaming DUC I&Q, send High Priority packets at least 10 ms apart, merging the changes of
@@ -360,6 +368,12 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   B11.14).
 - `GET_STATS` entries after Table M-6 are the firmware's own: they may change or be absent
   between versions; rely only on Table M-6's names.
+- One of them, `wdg_gap_max_ms` (the longest time the firmware saw between two refreshes of the
+  independent watchdog), reads a lower bound only on the radio: it is read on a time base that
+  may stop while the core sleeps between refreshes, so a gap reads short, never long (a high
+  reading is real). Never cite it as the refresh
+  margin: the bound on a gap is the independent watchdog's own period (2.177 s, A3.10), not this
+  reading (the gate's conditions after review 605).
 - The differences from standard P2 are listed in Annex X1.
 
 ### 4.4 The firmware at fw/v2-m1 3683aa56
