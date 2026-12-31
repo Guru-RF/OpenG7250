@@ -165,8 +165,9 @@ def main(argv):
     all_ok = True
     for i in range(0, len(argv), 2):
         lines, ok = compare(argv[i], argv[i + 1])
-        print("\n".join(lines))
-        print("  result: " + ("pass (no other difference)" if ok else "FAIL (other differences)"))
+        lines.append("  result: " + ("pass (no other difference)" if ok else "FAIL (other differences)"))
+        # Each line prefixed, so that a build log's filter keeps them (gate 610 N1).
+        print("\n".join(f"compare-sections: {l}" for l in lines))
         all_ok &= ok
     return 0 if all_ok else 1
 

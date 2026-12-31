@@ -204,8 +204,11 @@ echo "== fault-tolerant flash read: nothing leaves the FAULTMASK window (R0)"
 python3 board/check-faultmask.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
 # No WFI or WFE inside a handler: every DL1 span is counted with the core clock running (gate's add (2)).
 python3 board/check-no-sleep-in-handler.py "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"
-# The section compare for an install of a comment-only commit (gate 607): its host tests.
-python3 board/test_compare_sections.py > /dev/null
+# The section compare for an install of a comment-only commit (gate 607): its host tests'
+# summary, and the script's own output on this build's application images, each against
+# itself (every section equal), both in the build log (gate 610 N1).
+python3 board/test_compare_sections.py
+python3 board/compare-sections.py "$out/g7250-app-a.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf" "$out/g7250-app-b.elf"
 
 echo "== RAM kept over a reset: one address in every image (0068, A3.5)"
 python3 board/check-kept-ram.py "$out/g7250-boot.elf" "$out/g7250-app-a.elf" "$out/g7250-app-b.elf"

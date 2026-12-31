@@ -4,10 +4,13 @@
 """Host tests of compare-sections.py on small ELFs built here: equal builds pass; a commit id in
 the header and in .rodata, the header CRC and a panic location's line pass with their classes;
 a byte of .text or .vector_table, any other .rodata byte, another header byte and a resized
-section fail. Run: python3 board/test_compare_sections.py"""
+section fail. Run: python3 board/test_compare_sections.py (its summary line on stdout)."""
+import contextlib
 import importlib.util
+import io
 import os
 import struct
+import sys
 import tempfile
 import unittest
 
@@ -144,9 +147,16 @@ class Compare(unittest.TestCase):
             a, b = os.path.join(d, "a.elf"), os.path.join(d, "b.elf")
             write(a, image())
             write(b, image(other=b"zzzz"))
-            self.assertEqual(cs.main([a, b]), 1)
-            self.assertEqual(cs.main([a, a]), 0)
+            with contextlib.redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(cs.main([a, b]), 1)
+                self.assertEqual(cs.main([a, a]), 0)
+            self.assertIn("compare-sections:   result: FAIL (other differences)", o.getvalue())
+            self.assertIn("compare-sections:   result: pass (no other difference)", o.getvalue())
 
 
 if __name__ == "__main__":
-    unittest.main()
+    # One summary line on stdout for the build log (gate 610 N1); the runner's own report on stderr.
+    r = unittest.main(exit=False, verbosity=1).result
+    bad = len(r.failures) + len(r.errors)
+    print(f"test_compare_sections: {r.testsRun} tests, {bad} failed: {'ok' if r.wasSuccessful() else 'FAILED'}")
+    sys.exit(0 if r.wasSuccessful() else 1)
