@@ -372,8 +372,8 @@ cases in M3 (`analysis/skips-radio-only-check-m1-m5.md`).
   independent watchdog), reads a lower bound only on the radio: it is read on a time base that
   may stop while the core sleeps between refreshes, so a gap reads short, never long (a high
   reading is real). Never cite it as the refresh
-  margin: the bound on a gap is the independent watchdog's own period (2.177 s, A3.10), not this
-  reading (the gate's conditions after review 605).
+  margin: the bound on a gap is the independent watchdog's own period (at most 2.177 s, A3.10), not
+  this reading (the gate's answer of 2026-12-31, after review 605 N1).
 - The differences from standard P2 are listed in Annex X1.
 
 ### 4.4 The firmware at fw/v2-m1 3683aa56
