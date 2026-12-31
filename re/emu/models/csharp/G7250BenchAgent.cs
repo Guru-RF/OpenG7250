@@ -1971,14 +1971,30 @@ namespace Antmicro.Renode.Peripherals.SPI
         // ends the translation block at its address at each hit and costs host time there; no emulated time.
         //   "pcgap arm <hex addr> <from_us> <to_us|0 none> <keyed 0|1>", "pcgap clear", "pcgap read"
         private ulong pgAddr, pgFrom, pgTo, pgFirst, pgLast, pgCount, pgLongest, pgLongestFrom, pgOver2, pgOver5, pgOver19;
-        private bool pgArmed, pgKeyed, pgLastKeyed, pgLongestKeyed, pgHooked, pgEnded, pgCleared;
+        private bool pgArmed, pgKeyed, pgLastKeyed, pgLongestKeyed, pgHooked, pgEnded, pgCleared, pgReadEnded;
         private string PcGapCommand(string[] w)
         {
-            if(w.Length == 2 && w[1] == "read") { lock(sync) return "ok " + PcGapRecord(); }
+            if(w.Length == 2 && w[1] == "read")
+            {
+                // the window's end at the read as well (2026-12-31, hds27a at load 88 through the coordinator: the end
+                // was taken only at a hit after until_us, so a read with no hit after it, the image reset or its edges
+                // stopped, said running for ever): once the emulated time is past until_us the measure ends here; the hits
+                // up to until_us are counted as before (one in flight with its time at or before until_us still counts),
+                // none after it, and the gap from the last hit to until_us is not a gap (as at a hit's end)
+                ulong now = NowUs();
+                bool end = false; string r;
+                lock(sync)
+                {
+                    if(pgArmed && pgTo != 0 && now > pgTo) { pgArmed = false; pgEnded = true; pgReadEnded = true; end = true; }
+                    r = PcGapRecord();
+                }
+                if(end) PcGapUnhook();
+                return "ok " + r;
+            }
             if(w.Length == 2 && w[1] == "clear")
             {
                 string was;
-                lock(sync) { was = pgArmed ? (pgCount > 0 ? "running" : "armed") : "none"; if(pgArmed) pgCleared = true; pgArmed = false; }
+                lock(sync) { was = pgArmed ? (pgCount > 0 ? "running" : "armed") : "none"; if(pgArmed) pgCleared = true; pgArmed = false; pgReadEnded = false; }
                 PcGapUnhook();
                 return "ok " + was;
             }
@@ -2001,7 +2017,7 @@ namespace Antmicro.Renode.Peripherals.SPI
                 PcGapUnhook();
                 lock(sync)
                 {
-                    pgAddr = a & ~1UL; pgFrom = fr; pgTo = to; pgKeyed = w[5] == "1"; pgArmed = true; pgEnded = false; pgCleared = false;
+                    pgAddr = a & ~1UL; pgFrom = fr; pgTo = to; pgKeyed = w[5] == "1"; pgArmed = true; pgEnded = false; pgCleared = false; pgReadEnded = false;
                     pgFirst = pgLast = pgCount = pgLongest = pgLongestFrom = pgOver2 = pgOver5 = pgOver19 = 0;
                     pgLastKeyed = pgLongestKeyed = false;
                 }
@@ -2030,8 +2046,8 @@ namespace Antmicro.Renode.Peripherals.SPI
                 bool k = RfOn(), end = false;
                 lock(sync)
                 {
-                    if(!pgArmed || t < pgFrom) return;
-                    if(pgTo != 0 && t > pgTo) { pgArmed = false; pgEnded = true; end = true; }
+                    if(!(pgArmed || (pgReadEnded && t <= pgTo)) || t < pgFrom) return;
+                    if(pgTo != 0 && t > pgTo) { if(pgArmed) { pgArmed = false; pgEnded = true; end = true; } }
                     else
                     {
                         if(pgCount > 0)
@@ -2067,7 +2083,7 @@ namespace Antmicro.Renode.Peripherals.SPI
         }
         private void PcGapPowerOn()
         {
-            lock(sync) { pgArmed = false; pgEnded = false; pgCleared = false; pgCount = 0; }
+            lock(sync) { pgArmed = false; pgEnded = false; pgCleared = false; pgCount = 0; pgReadEnded = false; }
             PcGapUnhook();
         }
 

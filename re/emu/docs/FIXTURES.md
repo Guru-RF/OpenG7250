@@ -805,7 +805,10 @@ counted row cannot use the runner's diagnostic code hooks.)
   integer"; "the end must come after the start"; "a gap measure runs: {clear: true} first"; "that address is the boot
   hook's"; "read must be true and alone".
 - Limits: one address at a time. The hook stays over an MCU reset: a gap across a reset counts like any other. A
-  power-on removes it. A code hook ends the emulator's translation block at its address at every hit and runs a host
+  power-on removes it. The measure ends at the first hit after `until_us` or at the first read once the emulated time
+  is past it, whichever comes first (2026-12-31: before, only a hit ended it, so with no hit after the end, for example
+  the image reset or its edges stopped, the read said running for ever); the hits up to `until_us` count, and the time
+  from the last hit to `until_us` is no gap. A code hook ends the emulator's translation block at its address at every hit and runs a host
   callback there: no emulated time, but host time per hit and a time resync at the hook. On the model whose timer
   reads are at the core's own time (endpoint `emulator.core_time_reads: true`) that resync no longer changes what a
   nearby timer read returns. List an address that runs at most every few hundred us (a tick's entry), not a hot loop:
