@@ -121,7 +121,11 @@ instructions run before the time source moved on within a quantum were counted t
 the carry at each sync kept the excess; hds24's T-EMU-25 read a masked 4 s erase 4000059 us
 on CYCCNT, TIM5 and TIM12 alike (they agree with each other, only the length shows it, so
 T-EMU-25's 20 us length check is the guard). A core time may start from the synced time only
-at the instruction count where it is taken, never from the sync point's count. T-EMU-96 (net_test's Fu: TIM7 interrupts waited for in WFI, two
+at the instruction count where it is taken, never from the sync point's count. The cost
+of that rule (gate 605, N1): after a WFI wake the reads lag true time until the next sync,
+in the short direction only (a read is never ahead from it), by at most the smaller of the
+wait and the instructions from the wake to the first read over MIPS, since those
+instructions run before the read that moves the sync point are not counted. T-EMU-96 (net_test's Fu: TIM7 interrupts waited for in WFI, two
 CYCCNT and TIM6 reads in each handler) checks both directions. The sync point is one per
 machine for every timer instance and the
 DWT model (2026-12-30, hds24: kept per instance, 46fec538's largest synced time seen moved
