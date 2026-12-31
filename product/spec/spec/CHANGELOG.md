@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.10 (DL1), the gate's statement after review 604: every span the fail-safe judges starts and
+  ends inside one entry of the sample-ready handler, with no sleep (WFI or WFE) between, so a time
+  base that stops in sleep cannot raise `dl1-cycle-counter`; verified by the image check and the
+  `forbidden.rs` pin of fw/v2-m4 08fa2302.
 - T-A3-84 (f) new, gate review 591 N1 (no new id): a sensor that feeds several rows, on the
   reference model: keyed, forward power alone unknown before the detection time: reason 4 with id 2,
   4 or 10, `LIMIT_STATUS` bits 18, 20 and 26 set, bit 25 clear.
