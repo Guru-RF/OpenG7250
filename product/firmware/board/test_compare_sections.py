@@ -4,7 +4,11 @@
 """Host tests of compare-sections.py on small ELFs built here: equal builds pass; a commit id in
 the header and in .rodata, the header CRC and a panic location's line pass with their classes;
 a byte of .text or .vector_table, any other .rodata byte, another header byte and a resized
-section fail. Run: python3 board/test_compare_sections.py (its summary line on stdout)."""
+section fail. The "commit-id reorder" class (gate 610 N2, gate's (1) to (5)): a real reorder
+passes with its pieces and each MOVW listed; a different Rd, a changed MOVT, a target not
+map(old) though its bytes are equal, a non-MOVW .text byte, a literal word into the span, a data
+word into the span, a stale MOVW/MOVT reference, a span byte the map does not explain, another
+.rodata byte beside the span and a moved piece whose content differs each fail. Run: python3 board/test_compare_sections.py (its summary line on stdout)."""
 import contextlib
 import importlib.util
 import io
@@ -75,6 +79,65 @@ def image(rev=b"7cb933ef78", crc=0x11223344, text=b"\x00\xbf" * 8, vec=b"\x01\x0
     ])
 
 
+def movw(rd, imm, top=False):
+    """The T3 MOVW (or MOVT) of rd, imm16, as 4 bytes."""
+    h1 = (0xF2C0 if top else 0xF240) | (((imm >> 11) & 1) << 10) | (imm >> 12)
+    h2 = (((imm >> 8) & 7) << 12) | (rd << 8) | (imm & 0xFF)
+    return struct.pack("<HH", h1, h2)
+
+
+OBJ_A = b"\x14calibration: stored fails\0"
+NOP = b"\x00\xbf"
+
+
+def obj_b(rev):
+    return b"\x18OpenG7250 main rev " + rev + b" slot\0"
+
+
+def reorder_image(rev=b"08fa23028b", moved=False, a_obj=OBJ_A, pad=b"\0", suffix=b"\x10net: trial boot\0\0\0",
+                  refs=None, literal=None, data_word=None, text_patch=None):
+    """An image whose .rodata holds a copy of A (outside the span), then the span (A, pad, B, the
+    start line with rev; B, pad, A when moved), then a suffix; .text references ("A", "A+5", "B")
+    by MOVW/MOVT pairs (r0, r1, r2), then an optional literal word, then NOPs."""
+    prefix = b"src/p2.rs\0\0\0" + b"COPY" + OBJ_A + b"\0" * ((-len(OBJ_A)) % 4)
+    b_ = obj_b(rev)
+    span = (b_ + pad + a_obj) if moved else (a_obj + pad + b_)
+    rodata = prefix + span + suffix
+    s = RODATA + len(prefix)
+    at = {"A": s + (len(b_) + len(pad) if moved else 0), "B": s + (0 if moved else len(a_obj) + len(pad)),
+          "COPY": RODATA + 16}
+    at["A+5"] = at["A"] + 5
+    at["OLD A"] = s
+    text = b""
+    for rd, name in enumerate(refs or ("A", "A+5", "B")):
+        if isinstance(name, tuple):
+            rd, name = name
+        addr = at[name]
+        text += movw(rd, addr & 0xFFFF) + movw(rd, addr >> 16, top=True)
+    if literal is not None:
+        text += struct.pack("<I", at.get(literal, literal))
+    text += NOP * 8
+    if text_patch:
+        text = text_patch(text)
+    header = bytearray(64)
+    header[0:4] = b"G7FW"
+    header[12:16] = struct.pack("<I", 0x55667788 if moved else 0x11223344)
+    header[32:32 + len(rev)] = rev
+    data = struct.pack("<I", at.get(data_word, data_word)) if data_word is not None else b"\0" * 4
+    return elf([
+        (".vector_table", 1, 2, 0x08000000, b"\x01\x02\x03\x04"),
+        (".image_header", 1, 2, 0x08000400, bytes(header)),
+        (".text", 1, 6, 0x08000440, text),
+        (".rodata", 1, 2, RODATA, rodata),
+        (".data", 1, 3, 0x24000000, data),
+        (".bss", 8, 3, 0x24000100, b"\0" * 16),
+    ])
+
+
+OLD = dict(rev=b"08fa23028b")
+NEW = dict(rev=b"615225069c", moved=True)
+
+
 class Compare(unittest.TestCase):
     def run_pair(self, old, new):
         with tempfile.TemporaryDirectory() as d:
@@ -141,6 +204,75 @@ class Compare(unittest.TestCase):
         out, ok = self.run_pair(image(), image(text_size=14))
         self.assertFalse(ok)
         self.assertIn("moved or resized", out)
+
+    # "commit-id reorder" (gate 610 N2).
+    def reorder_fails(self, old, new, why):
+        out, ok = self.run_pair(old, new)
+        self.assertFalse(ok, out)
+        self.assertIn("no commit-id reorder: ", out)
+        self.assertIn(why, out)
+        return out
+
+    def test_a_real_reorder_passes_with_its_pieces_and_each_movw(self):
+        out, ok = self.run_pair(reorder_image(**OLD), reorder_image(**NEW))
+        self.assertTrue(ok, out)
+        self.assertIn(".rodata: commit-id reorder: span", out)
+        self.assertIn("piece 0:", out)
+        self.assertIn(".text: commit-id reorder: 3 MOVW(s), each with map(old); no stale reference", out)
+        self.assertEqual(out.count(".text:   movw 0x"), 3)
+        self.assertIn("image CRC 1", out)
+        self.assertNotIn("other", out)
+
+    def test_reorder_a_different_rd_fails(self):
+        # New's MOVW of the A reference writes r3 (its MOVT still writes r0).
+        a_new = reorder_image(**NEW)
+        addr = self.secs(a_new)[".rodata"][1] + 12 + 4 + 28 + len(obj_b(NEW["rev"])) + 1
+        patch = lambda t: movw(3, addr & 0xFFFF) + t[4:]
+        self.reorder_fails(reorder_image(**OLD), reorder_image(**NEW, text_patch=patch), "Rd changed")
+
+    def test_reorder_a_changed_movt_fails(self):
+        patch = lambda t: t[:4] + movw(0, 0x0801, top=True) + t[8:]
+        self.reorder_fails(reorder_image(**OLD), reorder_image(**NEW, text_patch=patch), "no byte-equal MOVT")
+
+    def test_reorder_a_target_not_map_old_though_its_bytes_are_equal_fails(self):
+        # New's A reference names the copy of A before the span: the same bytes, not map(old).
+        self.reorder_fails(reorder_image(**OLD), reorder_image(**NEW, refs=("COPY", "A+5", "B")), "is not map(")
+
+    def test_reorder_a_non_movw_text_byte_fails(self):
+        patch = lambda t: t[:-2] + b"\x01\xbf"
+        self.reorder_fails(reorder_image(**OLD), reorder_image(**NEW, text_patch=patch), "not in a MOVW")
+
+    def test_reorder_a_literal_word_into_the_span_fails(self):
+        # A literal word naming A, left as it was in new: stale.
+        self.reorder_fails(reorder_image(**OLD, literal="A"), reorder_image(**NEW, literal="OLD A"), "stale word")
+
+    def test_reorder_an_updated_literal_word_fails(self):
+        # Updated to map(old) it fails too: only MOVW words may differ.
+        self.reorder_fails(reorder_image(**OLD, literal="A"), reorder_image(**NEW, literal="A"), "not in a MOVW")
+
+    def test_reorder_a_data_word_into_the_span_fails(self):
+        # A pointer in .data naming A, the same word in both builds: stale.
+        self.reorder_fails(reorder_image(**OLD, data_word="A"), reorder_image(**NEW, data_word="OLD A"), "stale word")
+
+    def test_reorder_a_stale_movw_movt_reference_fails(self):
+        # A fourth pair (r4) names A in old and is left as it was in new.
+        self.reorder_fails(reorder_image(**OLD, refs=("A", "A+5", "B", (4, "A"))),
+                           reorder_image(**NEW, refs=("A", "A+5", "B", (4, "OLD A"))), "stale MOVW/MOVT pair")
+
+    def test_reorder_a_span_byte_the_map_does_not_explain_fails(self):
+        self.reorder_fails(reorder_image(**OLD), reorder_image(**NEW, pad=b"\x7f"), "the map does not explain")
+
+    def test_reorder_another_rodata_byte_beside_the_span_fails(self):
+        self.reorder_fails(reorder_image(**OLD), reorder_image(**NEW, suffix=b"\x10net: trial boot\0\0\x01"), "the map does not explain")
+
+    def test_reorder_a_moved_piece_whose_content_differs_fails(self):
+        self.reorder_fails(reorder_image(**OLD), reorder_image(**NEW, a_obj=OBJ_A.replace(b"stored", b"storeD")), "no commit-id reorder")
+
+    def secs(self, data):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "x.elf")
+            write(f, data)
+            return cs.sections(f)
 
     def test_main_exits_non_zero_on_other(self):
         with tempfile.TemporaryDirectory() as d:
