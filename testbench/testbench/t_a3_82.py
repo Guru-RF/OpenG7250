@@ -286,21 +286,52 @@ def after_regs(ctx) -> dict:
             "armed": None if a is None else a & 0xF == 1, "arm_state": a}
 
 
+GONE_S = 5.0  # wait_restarted: discovery must stop answering within this (host and radio time) after a reset's cause
+
+
+def discovery_answers(ctx) -> bool:
+    """One discovery poll (0.3 s): whether the radio answered."""
+    from .core import Skip
+    try:
+        with Host(ctx.net) as h:
+            return bool(h.discover(0.3))
+    except Skip:
+        return False
+
+
+def wait_restarted(ctx, label: str, limit_s: float = 40) -> bool:
+    """After a reset's cause (the backstop's reset, a RESTART): wait until discovery stops answering (the image gone
+    into its start), then until it answers again (p2.wait_reachable), so the next arm check runs on the new start
+    (gate, 2 Jan: after each reset the radio announces its address only about 13.5 s later, DHCP then link-local
+    probes; T-A3-82's 13th arm check ran before it, a bench wait). Whether discovery was seen gone; where it never
+    stopped answering within GONE_S, a note, and the wait for its answer as before. No judgement here."""
+    from .p2 import Elapsed, wait_reachable
+    gone, e = False, Elapsed(GONE_S)
+    while e.more():
+        if not discovery_answers(ctx):
+            gone = True
+            break
+        time.sleep(0.1)
+    if not gone:
+        ctx.notes.append(f"{label}: discovery still answered {GONE_S:g} s after the reset's cause; the start taken from "
+                         "discovery's answer alone")
+    wait_reachable(ctx, label, limit_s)
+    return gone
+
+
 def restart(ctx, label: str) -> None:
-    """RESTART over the management channel: clears the class 2 fault (A3.5) for the next cycle."""
-    from .p2 import wait_reachable
+    """RESTART over the management channel: clears the class 2 fault (A3.5) for the next cycle; then the new start
+    waited for (wait_restarted)."""
     from .t_mgmt import secret_of
     from .t_update import updating
     with updating(ctx, secret_of(ctx), restart_at_end=False) as u:
         u.req("RESTART")
-    time.sleep(0.3)
-    wait_reachable(ctx, label, 40)
+    wait_restarted(ctx, label)
 
 
 def keyed_stall(ctx, case: str, kt_ms: int, rng: random.Random) -> dict:
     """One cycle keyed by PTT (CW select clear), HP every 10 ms and DUC I&Q at 192 ksps; the stall armed once keyed;
     the session kept past the reset. The cpu.stall record."""
-    from .p2 import wait_reachable
     from .t_0142 import RadioKeepalive
     from .t_b10_more import armed_owner
     from .t_m3_caps import iq_feed, wait_keyed
@@ -316,15 +347,13 @@ def keyed_stall(ctx, case: str, kt_ms: int, rng: random.Random) -> dict:
             ctx.fixture(STALL, **stall_args(case, rng, kt_ms))
             wait_reset(ctx, h, kt_ms)
         h.stop(settle=0)
-    time.sleep(0.3)
-    wait_reachable(ctx, f"T-A3-82 ({case}): the start after the backstop", 40)
+    wait_restarted(ctx, f"T-A3-82 ({case}): the start after the backstop")
     return ctx.fixture(STALL, read=True) or {}
 
 
 def hang_stall(ctx, kt_ms: int, rng: random.Random) -> dict:
     """(d), in the hang delay of a CW transmission with break-in: one dot, the stall armed by time to fall after the
     mark, inside the 500 ms hang delay."""
-    from .p2 import wait_reachable
     from .t_cw import DOT, IAMBIC, Cw
     trace_restart(ctx)
     with Host(ctx.net) as h:
@@ -336,8 +365,7 @@ def hang_stall(ctx, kt_ms: int, rng: random.Random) -> dict:
         cw.play([(0, DOT), (30, 0)], 300)
         wait_reset(ctx, h, kt_ms)
         h.stop(settle=0)
-    time.sleep(0.3)
-    wait_reachable(ctx, "T-A3-82 (d): the start after the backstop", 40)
+    wait_restarted(ctx, "T-A3-82 (d): the start after the backstop")
     return ctx.fixture(STALL, read=True) or {}
 
 

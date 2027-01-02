@@ -288,6 +288,47 @@ def rf_offers(ctx, kind: str) -> bool:
     return ctx.kind == "refmodel" or ctx.operator or kind in EMULATOR_RF_KINDS
 
 
+def store_settle(ctx) -> dict:
+    """GET_CALIBRATION read back (port 7251): P-RF-2's entry in the stored set, as the image would read it (t_settle
+    u32 us, then the re-command byte, as encodings.py writes it); {'error': ...} where not read."""
+    from .mgmt import Mgmt, parse_calibration
+    try:
+        with Mgmt(ctx.net) as c:
+            r = c.req("GET_CALIBRATION")
+        if not r or r.get("status") != 0:
+            return {"error": f"GET_CALIBRATION answered {None if not r else r.get('status')}"}
+        set_id, _, source, entries = parse_calibration(r["payload"])
+        v = entries.get("P-RF-2")
+        if v is None:
+            return {"error": "no P-RF-2 entry in the stored set", "set_empty": set_id == bytes(32), "source": source}
+        return {"raw": v.hex(), "t_settle_us": int.from_bytes(v[:4], "big") if len(v) >= 4 else None,
+                "recommand": v[4] if len(v) >= 5 else None, "source": source}
+    except Exception as e:  # noqa: BLE001 - information only: no judgement rests on it
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def switch_record(ctx, p, t0: int, sw: int | None, key: int | None) -> None:
+    """T-A3-27 on the emulator, information only (gate's hot-switch item, openg7250 2 Jan): the learned low-pass words
+    by tx_band entry (Path.learn), the relay_word in force before the switch (the last relay_word event before it, else
+    rf.log's relay_word_base) and the switch's own event, with their t_us, key 1's t_us, and P-RF-2 read back from the
+    store (store_settle). Kept in the result's data (t_a3_27_switch) and named in a note; no check, so no verdict moves."""
+    rw = sorted((e for e in p.events() if e.get("kind") == "relay_word"), key=lambda e: e["t_us"])
+    before = [e for e in rw if sw is None or e["t_us"] < sw]
+    at = next((e for e in rw if sw is not None and e["t_us"] == sw), None)
+    rec = {"learned_words": {str(k): v for k, v in (getattr(p, "words", None) or {}).items()},
+           "relay_word_base": getattr(p, "base", None),
+           "before": ({"t_us": before[-1]["t_us"], "value": before[-1]["value"]} if before else
+                      {"t_us": None, "value": getattr(p, "base", None), "from": "relay_word_base"}),
+           "switch": None if at is None else {"t_us": at["t_us"], "value": at["value"]},
+           "edge_mark_us": t0, "key1_us": key, "store_p_rf_2": store_settle(ctx)}
+    ctx.data["t_a3_27_switch"] = rec
+    b, a, st = rec["before"], rec["switch"], rec["store_p_rf_2"]
+    ctx.notes.append(f"T-A3-27 switch (information): learned words {rec['learned_words']}; relay_word before "
+                     f"{b['value']} at {b['t_us']}, at the switch {None if a is None else a['value']} at "
+                     f"{None if a is None else a['t_us']}, key 1 at {key}; stored P-RF-2 "
+                     + (st.get("error") if "error" in st else f"t_settle {st['t_settle_us']} us, re-command {st['recommand']}"))
+
+
 @test("T-A3-27")
 def t_a3_27(ctx: Ctx):
     """Split, DDC0 7.1 MHz and DUC0 14.2 MHz: unkeyed the 7 MHz state; a PTT edge switches to the 14 MHz state
@@ -306,6 +347,8 @@ def t_a3_27(ctx: Ctx):
                          f"relay {sw}, key {key}"):
                 ctx.check("the switch while unkeyed, the key t_settle after it",
                           sw < key and key - sw >= t_settle_us(ctx) - TOL_US, f"{(key - sw) / 1000:.1f} ms")
+            if p.emu():
+                switch_record(ctx, p, t0, sw, key)
             t1 = mark(ctx)
             p.o.set(ptt=False)
             p.o.idle(0.1)

@@ -757,3 +757,38 @@ class DutyPoints(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WaitRestarted(unittest.TestCase):
+    """Gate (2 Jan): after a reset's cause the new start is waited for: discovery gone, then answering again, before
+    the next arm check (T-A3-82's 13th arm check ran before the radio's announce, about 13.5 s after the reset)."""
+
+    def go(self, answers):
+        it = iter(answers)
+        reached = []
+        c = ctx()
+        with mock.patch.object(S, "discovery_answers", lambda c_: next(it, True)), \
+                mock.patch("testbench.p2.wait_reachable", lambda c_, what, lim: reached.append((what, lim))), \
+                mock.patch("time.sleep", lambda s: None):
+            gone = S.wait_restarted(c, "T-A3-82 (a): the start after the backstop")
+        return gone, reached, c
+
+    def test_gone_then_reached(self):
+        gone, reached, c = self.go([True, True, False])
+        self.assertTrue(gone)
+        self.assertEqual(reached, [("T-A3-82 (a): the start after the backstop", 40)])
+        self.assertFalse([n for n in c.notes if "still answered" in n])
+
+    def test_never_gone_is_named_and_still_waits(self):
+        from testbench import p2
+        with mock.patch.object(p2.Elapsed, "more", side_effect=[True] * 5 + [False]):
+            gone, reached, c = self.go([True] * 10)
+        self.assertFalse(gone)
+        self.assertEqual(len(reached), 1)
+        self.assertTrue([n for n in c.notes if "still answered" in n])
+
+    def test_used_after_every_reset(self):
+        import inspect
+        for fn in (S.restart, S.keyed_stall, S.hang_stall):
+            self.assertIn("wait_restarted(ctx,", inspect.getsource(fn), fn.__name__)
+            self.assertNotIn("time.sleep(0.3)", inspect.getsource(fn), fn.__name__)
