@@ -659,7 +659,8 @@ def underrun_point(off: int | None, t_uf: int | None, kt_ms: int) -> tuple[bool 
 TICK_CALL_FIELD = "step_tick_limits_us"  # GET_STATS (fw-m4, 30 Dec): the longest single P2::tick_limits call
 # (check_ticked times the call itself), a running maximum since the net task started (power-on or the last reset),
 # never cleared; not the gap between two ticks
-TICK_GAP_MAX_US = 8_000  # gate (30 Dec): the gap between two tick_limits entries, 10 ms less the 2 ms tick
+TICK_GAP_MAX_US = 8_000  # gate (30 Dec): the gap between two entries of the limits step (limits_step, gate 588 N1;
+# P2::tick_limits only 040ac513's fallback), 10 ms less the 2 ms tick
 
 
 def tick_call_info(pre: dict | None, post: dict | None) -> str:
@@ -687,7 +688,7 @@ def tick_limits_addr(ctx) -> int | None:
 
 
 def tick_gap_point(rec: dict | None) -> tuple[bool | None, str]:
-    """Gate (30 Dec): the longest gap between two tick_limits entries keyed under the duty at most TICK_GAP_MAX_US,
+    """Gate (30 Dec): the longest gap between two limits_step entries keyed under the duty at most TICK_GAP_MAX_US,
     from hw.pcgap's read (keyed: only gaps with both ends keyed count). No read or no gap counted: no verdict."""
     if not rec or rec.get("longest_gap_us") is None or not rec.get("count"):
         return None, f"hw.pcgap gave no gap ({rec})"
@@ -806,7 +807,7 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 p.o.set(ptt=True)
                 p.o.idle(0.1)
                 t_s = mark(ctx)
-                if pcgap_why is None:  # the tick_limits entries' gaps over the duty's run, keyed only
+                if pcgap_why is None:  # the limits_step entries' gaps over the duty's run, keyed only
                     ctx.fixture(PCGAP, address=addr, in_us=0, for_us=int((secs + 1) * 1e6), keyed=True)
                 try:
                     ctx.fixture(STALL, **duty_args(secs, share))
@@ -977,11 +978,11 @@ def duty_case(ctx, kt_ms: int, rng: random.Random, label: str) -> None:
                 ctx.no_pass = True
             else:
                 ctx.check(f"{pre}{name}", ok or not loaded, f"{d}; RF off {how}")
-    # gate (30 Dec): the longest gap between two tick_limits entries keyed under the duty, a part until a gap measure
+    # gate (30 Dec): the longest gap between two limits_step entries keyed under the duty, a part until a gap measure
     # exists; the longest single tick_limits call (step_tick_limits_us, fw-m4) shown as information
     ctx.check(f"information (not judged): {label}: the longest single tick_limits call (GET_STATS "
               f"{TICK_CALL_FIELD}, a running maximum since the net task started)", True, tick_call_info(st_pre, st_post))
-    name = (f"{label}: the longest gap between two tick_limits entries keyed under the duty at most "
+    name = (f"{label}: the longest gap between two limits_step entries keyed under the duty at most "
             f"{TICK_GAP_MAX_US / 1000:g} ms (10 ms less the 2 ms tick; {PCGAP})")
     ok, d = (None, pcgap_why) if pcgap_why else tick_gap_point(pcgap_rec)
     if ok is None:

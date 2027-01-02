@@ -598,7 +598,7 @@ class DutyPoints(unittest.TestCase):
         self.assertLess(src.index("ended = end_duty(ctx)  # after"), src.index("st_post = stats_now(ctx)  # unkeyed"))
 
     def test_tick_gap_by_pcgap(self):
-        """Gate and emu (30 Dec): hw.pcgap's longest keyed gap between two tick_limits entries at most 8 ms; no gap a
+        """Gate and emu (30 Dec): hw.pcgap's longest keyed gap between two limits_step entries at most 8 ms; no gap a
         part; the address from a3_82_tick_limits_addr (Thumb bit cleared); without the fixture or the address a part."""
         rec = {"state": "ended", "count": 7000, "longest_gap_us": 8_000, "longest_from_us": 5, "longest_keyed": True,
                "first_us": 1, "last_us": 9, "gaps_over_us": {"2000": 3, "5000": 1, "19000": 0}}
