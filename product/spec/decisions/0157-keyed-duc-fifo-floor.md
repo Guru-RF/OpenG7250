@@ -1,6 +1,6 @@
 # 0157 — A floor for the DUC FIFO capacity while keyed (P-TIM-2)
 
-- Status: proposed 2027-01-02, from openg7250's item on port 1029's socket buffer and the lead
+- Status: accepted (ON8ST, 2027-01-02, (a), relayed by the openg7250 session). Proposed 2027-01-02, from openg7250's item on port 1029's socket buffer and the lead
   of the host's I&Q (gap G2). Draft by this session. Recommendation: (a). It sets a bound on an
   Annex P value that 0022 §63 and 0124 left open, so it needs ON8ST's word, put to ON8ST by the
   openg7250 session.
@@ -12,6 +12,8 @@
 - Question for ON8ST: must every build's DUC FIFO hold at least 4800 samples (25 ms at 192 ksps)
   while keyed, as it does unkeyed (yes = (a))?
 
+
+Applied (2027-01-02, at acceptance): B10.7 "DUC FIFO while unkeyed" and "Lead of the DUC I&Q", Annex P Table P-1 and the P-TIM-2 encoding row; `spec/CHANGELOG.md` "Decisions:"; the decision lists (`product-handover.md`, `design-note.md`, the 1.2 version note, `analysis/r1.0-pr-checklist.md` section 1, the release notes section 2); the header's Status line.
 ## Context
 
 B10.7 "DUC FIFO while unkeyed" bounds the FIFO unkeyed: at most 4800 samples, 25 ms at 192 ksps,
@@ -60,7 +62,7 @@ Each lead rule and row holds only where P-TIM-2 allows it. A build below 5 ms wo
 (a). It costs nothing a build does not already hold, and it makes every lead figure lawful on
 every build.
 
-## Decision (proposed, (a))
+## Decision ((a); accepted)
 
 1. While keyed, the DUC FIFO holds at least 4800 samples (25 ms at 192 ksps), the unkeyed depth of
    B10.7 "DUC FIFO while unkeyed". P-TIM-2's capacity is at least 4800.
@@ -72,7 +74,7 @@ every build.
 
 ## Cost
 
-- Spec, in the held draft: B10.7 "DUC FIFO while unkeyed" and "Lead of the DUC I&Q", one clause
+- Spec: B10.7 "DUC FIFO while unkeyed" and "Lead of the DUC I&Q", one clause
   each; Annex P Table P-1 and the P-TIM-2 encoding row, "at least 4800".
 - Firmware: none known. A build keeps the unkeyed FIFO's room while keyed. Reference model: the
   same.

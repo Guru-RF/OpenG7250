@@ -158,5 +158,5 @@
 | 0154 | 0154 — Masked sections, and the watchdog as the bound for a masked hang while keyed | 2 | 2 | network-interface: (top); network-interface: A3 Safety behaviour visible on the network |  |
 | 0155 | 0155 — CWX refused until the DUC CW ramp is designed | 4 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
 | 0156 | 0156 — One trip for an input that cannot be read (0107 item 3 amended) | 2 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Management channel, ownership, safety (A1–A3) |  |
-| 0157 | 0157 — A floor for the DUC FIFO capacity while keyed (P-TIM-2) | 2 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4) | proposed, not applied |
+| 0157 | 0157 — A floor for the DUC FIFO capacity while keyed (P-TIM-2) | 2 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4) |  |
 

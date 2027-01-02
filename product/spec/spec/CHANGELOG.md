@@ -7,7 +7,7 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
-- B10.7 "Lead of the DUC I&Q" new (draft, held; openg7250's item of 2027-01-02): the lead is the
+- B10.7 "Lead of the DUC I&Q" new (openg7250's item of 2027-01-02): the lead is the
   samples held in the DUC FIFO, read out of port 1029 and not yet fed to the DUC; samples in the
   socket or in transit are not part of it. A host's figure carries the socket's margin of two
   packets, 2.5 ms (Table B2-2): a lead of *N* ms needs the host's I&Q at least *N* + 2.5 ms ahead,
@@ -572,8 +572,8 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0157 proposed 2027-01-02 (gap G2 of openg7250's item; waits on ON8ST's word), applied in the
-  held draft: while keyed the DUC FIFO holds at least 4800 samples (25 ms at 192 ksps), the
+- 0157 accepted by ON8ST on 2027-01-02: (a) (gap G2 of openg7250's item; proposed the same day).
+  While keyed the DUC FIFO holds at least 4800 samples (25 ms at 192 ksps), the
   unkeyed depth, so every lead of B10.7, 0145 and 0148 and the 10 ms of T-B10-55, T-B10-58 and
   T-A3-81 is lawful on every build. B10.7 "DUC FIFO while unkeyed" and "Lead of the DUC I&Q";
   Annex P Table P-1 and the P-TIM-2 encoding row ("at least 4800", was "above 0").
