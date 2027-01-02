@@ -572,6 +572,11 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
+- 0157 proposed 2027-01-02 (gap G2 of openg7250's item; waits on ON8ST's word), applied in the
+  held draft: while keyed the DUC FIFO holds at least 4800 samples (25 ms at 192 ksps), the
+  unkeyed depth, so every lead of B10.7, 0145 and 0148 and the 10 ms of T-B10-55, T-B10-58 and
+  T-A3-81 is lawful on every build. B10.7 "DUC FIFO while unkeyed" and "Lead of the DUC I&Q";
+  Annex P Table P-1 and the P-TIM-2 encoding row ("at least 4800", was "above 0").
 - 0156 accepted by ON8ST on 2027-01-02: (a) (the gate's choice "one"; proposed 2026-12-30).
   One input that cannot be read is one trip in `TRIP_COUNT`, however many rows it makes act
   as tripped; the `SENSOR_IMPLAUSIBLE` fault entry for the same failed reader is the same trip,

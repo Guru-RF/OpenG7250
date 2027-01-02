@@ -4265,7 +4265,7 @@ would last *N* ms at the stream's rate. Up to two packets, 2.5 ms at 192 ksps, c
 1029's socket (Table B2-2), so a host that needs a lead of *N* ms keeps its I&Q at least
 *N* + 2.5 ms ahead, plus the transit of its own network. The socket's size does not bound the lead;
 the DUC FIFO's capacity does: 25 ms unkeyed ("DUC FIFO while unkeyed" below), while keyed
-P-TIM-2.
+P-TIM-2, at least 25 ms as well (0157, proposed).
 
 Host note: at the key the lead comes only from the FIFO of "DUC FIFO while unkeyed": it holds
 only samples received since the arm ("DDC0 beside a DUC stream" item 3), at most 25 ms, and,
@@ -4340,7 +4340,8 @@ that would exceed the depth, or that has been in the FIFO for 25 ms, is dropped,
 and counted (`duc_fifo_drop`, Table M-6). The first sample transmitted at a key is therefore at most 25 ms
 old when the key comes, and a host that sends its I&Q with or shortly before its PTT edge has
 its first samples sent. While keyed the FIFO holds what the host sends up to its capacity,
-pending hardware (P-TIM-2; HIS-18); a full FIFO discards whole packets (B11.7). Dropping old samples while unkeyed is
+at least 4800 samples, as unkeyed (0157, proposed), the exact value pending hardware (P-TIM-2;
+HIS-18); a full FIFO discards whole packets (B11.7). Dropping old samples while unkeyed is
 not an underflow (B10.5).
 
 B10.8 **Drive level.** High Priority byte 345 is honoured; mapping to power pending hardware (P-PWR-1; HIS-12);
@@ -5051,7 +5052,7 @@ Table P-1 — Pending hardware parameters
 | P-SEN-5 | unit | Calibration of the receive signal level in dBm | part C C4 `RX_SENSORS` | HIS-11 | level reported uncalibrated, relative to full scale |
 | P-SEN-6 | unit or board | Conversion of each PA temperature sensor (0–3) and of the PA and supply current sensors from the raw word to m°C and mA; a per-unit offset only if the measurements show one (0102) | Table A3-2 (PA temperature, current), B8 `TLM_PA_TEMP`, `TLM_PA_CURRENT`, `TLM_SUPPLY_CURRENT` | HIS-11 | the registers invalid in `SENSOR_VALID`; the raw words readable (`GET_SENSORS_RAW`, 0098) |
 | P-TIM-1 | board | Delay from the DUC input to the coupler | A3.4c, A3.9a item 6 | HIS-18 | not applicable while TX is disabled |
-| P-TIM-2 | board | DUC FIFO capacity while keyed; exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it; in a measurement build with the flag set, the provisional values of Annex P "Measurement build" (0124) is set |
+| P-TIM-2 | board | DUC FIFO capacity while keyed, at least 4800 samples (B10.7; 0157, proposed); exact TX underrun time (within the bounds of B10.5: at least the key latency + 1.25 ms, at most `KEYED_TIMEOUT`) | B10.5, B10.7, B11.7, Annex X1 D8, annex AetherSDR | HIS-18 | not applicable while TX is disabled: part of the freeze rule (group P-TIM), and DUC I&Q is discarded until `tx` bit 4 = 1 (B10.7), so no FIFO capacity is used before it; in a measurement build with the flag set, the provisional values of Annex P "Measurement build" (0124) is set |
 | P-NET-1 | — | Highest SPI clock to the CH394 that works on the radio (datasheet maximum 62 MHz in SPI mode 0 or 3 [CH394], manual V1.2, features list, VERIFIED in [HIS] HIS 40, `6e2208a`; about 17 MHz seen in use on the board, MEDIUM, the safe bound until the board link is measured) | B6, 0004 | HIS-14 | DDC0 rates 48, 96 and 192 ksps; 384 ksps offered only once ≥ 50 MHz is shown |
 | P-NET-2 | — | Whether the CH394 MAC address is unique per unit ([HIS] HIS 40) | A1.5, B3 | HIS-15 | the CH394 value is used as it is, or the fallback of B3.6 when it is not usable (0117) |
 | P-NET-3 | — | Whether the CH394 reports the destination address (unicast, directed or limited broadcast) of a received UDP datagram ([HIS] HIS 40, HIS 90) | B3.9 (Set IP) | HIS-14 | treat every Set IP as unicast or directed broadcast: own subnet only, any source while link-local (B3.9) |
@@ -5141,7 +5142,7 @@ Table P-4 — Encodings of the other values of Table P-1 (0106)
 | P-SEN-5 | unit | *n* (u8, 1–16); per set, by receive frequency range: start (u32, Hz), stop (u32, Hz, above start), level at ADC full scale (i32, 0.01 dBm); the ranges in rising order, not overlapping |
 | P-SEN-6 | unit or board | count (u8, at least 1); per sensor: kind and index (u8, u8, as 0098: kind 2 PA temperature, index 0–3; kind 4 supply current; kind 5 PA current; each pair at most once), law (u8: 0 linear, 1 table); for a linear law an offset (i32, m°C or mA) and a scale (i32, 10⁻⁶ m°C or mA per count; not 0, since a law that gives one value for every reading would show a stuck sensor as valid); for a table a point count (u8, 2–32) and the points, raw word (u16, increasing) and value (i32, m°C or mA), linear between points (0102 point 4) |
 | P-TIM-1 | board | delay from the DUC input to the coupler (u32, ns) |
-| P-TIM-2 | board | DUC FIFO capacity while keyed (u32, samples, above 0); underrun time (u32, µs), within the bounds of B10.5 |
+| P-TIM-2 | board | DUC FIFO capacity while keyed (u32, samples, at least 4800; 0157, proposed); underrun time (u32, µs), within the bounds of B10.5 |
 
 Not proposed now, because their form depends on facts the HIS has not given: P-RF-1, P-RF-4 and
 P-RF-5 (the chain A and B word layout and the filter segments, HIS-07), P-ANT-1 (antenna latch
