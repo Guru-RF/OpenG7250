@@ -114,5 +114,22 @@ not hardware evidence.
   MODE bit 7). New firmware therefore MUST treat the link as down
   after a software reset until PHY_CFG bit 0 shows it up again
   (`90-needs-hardware.md`).
+- **Interrupt and receive-buffer behaviour (F2-Q7 to F2-Q10; gate 623 N3,
+  2 Jan 2027):** four questions for CH394DS1, **not answered here**. The
+  emulator's CH394 model takes each as the W5500 behaves (the register map is
+  the W5500's, as above), so each is PROBABLE on W5500 compatibility, an
+  analogy and not a CH394 fact, until CH394DS1 answers it:
+  - **F2-Q7:** does a socket's Sn_INT bit stay set until the host clears it
+    (write 1), whatever happens after it was set?
+  - **F2-Q8:** is INT# (PC13, active low) asserted as a level for as long as
+    any enabled interrupt bit is set (GINT with GINTE, SINT with SINTE, and
+    Sn_INT with Sn_INTE), so that a further event while INT# is already low
+    makes no new falling edge?
+  - **F2-Q9:** in UDP mode, is a socket's receive space freed when the host
+    gives RECV after moving Sn_RX_RD, and not already at the Sn_RX_RD write?
+  - **F2-Q10:** in UDP mode, does the chip take a unicast datagram only when
+    its destination IP address is SIPR, and drop any other unicast before the
+    sockets (broadcasts apart)?
+  (`90-needs-hardware.md`.)
 - Network behaviour (addressing, ports, protocols) is defined by the product
   spec, not here.
