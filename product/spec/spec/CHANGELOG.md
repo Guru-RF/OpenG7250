@@ -564,8 +564,8 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0156 proposed 2026-12-30 (the gate's choice "one"; waits on ON8ST's word), applied in the held
-  draft: one input that cannot be read is one trip in `TRIP_COUNT`, however many rows it makes act
+- 0156 accepted by ON8ST on 2027-01-02: (a) (the gate's choice "one"; proposed 2026-12-30).
+  One input that cannot be read is one trip in `TRIP_COUNT`, however many rows it makes act
   as tripped; the `SENSOR_IMPLAUSIBLE` fault entry for the same failed reader is the same trip,
   not counted again, whichever unkeys first; unkeyed, the fault entry alone counts once (0107
   item 3 amended, on item 4's principle). The paragraph above Table A3-2, Table B8-2 `TRIP_COUNT`;

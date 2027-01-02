@@ -2,21 +2,21 @@
 
 - Status: analysis, 2026-12-26. A draft of the version note for the spec tag r1.0 ships with:
   ON8ST decided on 2026-12-26 (relayed by the openg7250 session) that the release ships with a
-  spec 1.2 tag on spec/draft, cut just before the PR to `main`, with 0122–0155 in its version
+  spec 1.2 tag on spec/draft, cut just before the PR to `main`, with 0122–0156 in its version
   note. The tag itself waits for ON8ST's separate go; this session does not tag (openg7250 does,
   on that go). Changes nothing normative.
 - Base: version 1.1, 2026-12-06, tag `spec-v1.1` (tag object 9fb579a on ebe02c9; decisions
   0001–0121). Head when drafted: spec/draft d367c6da plus this commit.
 - Sources: `spec/CHANGELOG.md` "After 1.1" (its "Decisions:" and "Editorial:" lists), the decision
-  files 0122–0155, `analysis/r1.0-pr-checklist.md` section 2.
+  files 0122–0156, `analysis/r1.0-pr-checklist.md` section 2.
 
 ## 1. In one paragraph
 
-Spec 1.2 is 1.1 with 34 accepted decisions, 0122–0155, all accepted by ON8ST between 2026-12-06
+Spec 1.2 is 1.1 with 35 accepted decisions, 0122–0156, all accepted by ON8ST between 2026-12-06
 and 2027-01-02, and the editorial changes and tools listed under "After 1.1" in
 `spec/CHANGELOG.md` (97 entries under "Editorial:" when drafted). They concern mostly the
 measurement and emulator test builds (0122–0125, 0127–0129, 0134, 0150), the receive and transmit
-streams on one network bus at the 64 MHz core (0130, 0132, 0139–0146, 0148, 0149, 0152), the relay sequence's bounded wait (0153), masked sections and the watchdog bound (0154), CWX refused until the DUC CW ramp is designed (0155), the
+streams on one network bus at the 64 MHz core (0130, 0132, 0139–0146, 0148, 0149, 0152), the relay sequence's bounded wait (0153), masked sections and the watchdog bound (0154), CWX refused until the DUC CW ramp is designed (0155), one trip for an input that cannot be read (0156), the
 transmit path's limits, sensors and faults (0131, 0136–0138, 0147), per-address limits (0133, 0135),
 `SET_CONFIG` while armed (0126) and the licence (0151, MIT). 0152 (b) was decided conditionally and
 (b1) applied on 2026-12-26, the count measuring 0.3 % margin: status every 2 ms while keyed
@@ -60,6 +60,7 @@ beside a DUC stream (section 2).
 | 0153 | The bounded wait of A3.9a item 3 for an edge right after a keyed retune's unkey | 2026-12-27 | (a): `t_step` 1 ms, the budget `t_rf_off` + `t_settle` ≤ 97.75 ms |
 | 0154 | Masked sections, and the watchdog as the bound for a masked hang while keyed | 2026-12-28 | (a): masked sections shorter than one sample-ready period outside flash work; the IWDG's 2.177 s the last resort |
 | 0155 | CWX refused until the DUC CW ramp is designed | 2027-01-02 | (b): every radio image refuses CWX until the DUC CW ramp is specified; the emulator-only keying builds keep CWX as emulator evidence |
+| 0156 | One trip for an input that cannot be read (0107 item 3 amended) | 2027-01-02 | (a): one input that cannot be read is one trip in `TRIP_COUNT`, its `SENSOR_IMPLAUSIBLE` fault entry not counted again; 0107 item 3 amended |
 
 0152 (b), conditionally decided 2026-12-26: if fw-m4's measured cut leaves under 10 % margin on the
 keyed second, (b1), High Priority status every 2 ms while keyed beside a DUC stream, applies; its
@@ -79,8 +80,8 @@ tag. None changes a decision; each names its source.
 ## 4. For the tag
 
 - The spec header (`spec/network-interface.md`, Version and Status lines) names 1.2, its date and
-  tag, and "Applies decisions 0001–0155", with 0122–0155 listed under 1.2. Its "after 1.1 also
-  0122–0155" (corrected 2026-12-26 from a stale "0122–0128", to 0153 on 2026-12-27, to 0154 on 2026-12-28 and to 0155 on 2027-01-02) then moves under 1.2.
+  tag, and "Applies decisions 0001–0156", with 0122–0156 listed under 1.2. Its "after 1.1 also
+  0122–0156" (corrected 2026-12-26 from a stale "0122–0128", to 0153 on 2026-12-27, to 0154 on 2026-12-28, to 0155 on 2027-01-02 and to 0156 on 2027-01-02) then moves under 1.2.
 - `spec/CHANGELOG.md`: a heading "## 1.2 — version 1.2, <date> (tag `spec-v1.2`)" in place of
   "## After 1.1 (from 2026-12-06; not a version)", with an opening paragraph like 1.1's, and a new
   empty "After 1.2" above it.

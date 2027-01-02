@@ -214,11 +214,12 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0153 | The bounded wait of A3.9a item 3 for an edge right after a keyed retune's unkey | accepted (2026-12-27, (a): `t_step` 1 ms, the budget 97.75 ms; 0123's mode-1 guard moves to 97.75 ms − t_settle, 0116's check to 97.75 ms) |
 | 0154 | Masked sections, and the watchdog as the bound for a masked hang while keyed | accepted (2026-12-28, (a): masked sections outside flash work shorter than one sample-ready period; a masked hang while keyed bounded by the IWDG, 2.177 s worst, the last resort) |
 | 0155 | CWX refused until the DUC CW ramp is designed | accepted (2027-01-02, (b): every image built for a radio refuses every CWX request, fail-closed, until a spec version specifies the DUC CW ramp; the emulator-only keying builds may keep CWX as emulator evidence; T-B10-59) |
+| 0156 | One trip for an input that cannot be read (0107 item 3 amended) | accepted (2027-01-02, (a): one input that cannot be read is one trip in `TRIP_COUNT`; the `SENSOR_IMPLAUSIBLE` fault entry for the same reader is not counted again; 0107 item 3 amended) |
 
-All numbers 0001–0155 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0155 between
-2026-12-06 and 2027-01-02 (0152 (b) decided conditionally on 2026-12-26, (b1) applied that day; 0153 (a) on 2026-12-27; 0154 (a) on 2026-12-28; 0155 (b) on 2027-01-02). Version 1.1 of the spec
+All numbers 0001–0156 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0156 between
+2026-12-06 and 2027-01-02 (0152 (b) decided conditionally on 2026-12-26, (b1) applied that day; 0153 (a) on 2026-12-27; 0154 (a) on 2026-12-28; 0155 (b) on 2027-01-02; 0156 (a) on 2027-01-02). Version 1.1 of the spec
 (decisions 0001–0121) is tagged `spec-v1.1` (tag object `9fb579a` on `ebe02c9`, 2026-12-06, ON8ST's
-go); 0122–0155 are after 1.1, and a 1.2 tag holding them is decided for before the r1.0 PR, on
+go); 0122–0156 are after 1.1, and a 1.2 tag holding them is decided for before the r1.0 PR, on
 ON8ST's go (`analysis/spec-1.2-version-note-draft.md`).
 
 ## Open questions for ON8ST

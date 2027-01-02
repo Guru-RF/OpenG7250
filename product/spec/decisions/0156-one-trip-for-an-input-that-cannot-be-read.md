@@ -1,6 +1,6 @@
 # 0156 — One trip for an input that cannot be read (0107 item 3 amended)
 
-- Status: proposed 2026-12-30, from fw-m4's question on its fix for a failed sensor reader,
+- Status: accepted (ON8ST, 2027-01-02, (a), relayed by the openg7250 session). Proposed 2026-12-30, from fw-m4's question on its fix for a failed sensor reader,
   relayed by the openg7250 session. Draft by this session; the gate chose "one", as drafted.
   Recommendation: (a); it amends 0107 item 3, so it needs ON8ST's word, put to ON8ST by the
   openg7250 session.
@@ -13,6 +13,8 @@
   `SENSOR_IMPLAUSIBLE` for the same failure, does `TRIP_COUNT` rise by exactly 1, whichever of the
   two unkeys first (yes = (a))?
 
+
+Applied (2027-01-02, at acceptance): the paragraph above Table A3-2, Table B8-2 `TRIP_COUNT`, T-A3-84 (a), (e), (f) and T-A3-85 (a); `spec/CHANGELOG.md` "Decisions:"; the decision lists (`product-handover.md`, `design-note.md`, the 1.2 version note, `analysis/r1.0-pr-checklist.md` section 1, the release notes section 2); the header's Status line.
 ## Context
 
 Above Table A3-2, a row whose input cannot be read acts as tripped while armed or keyed. A failed
@@ -63,7 +65,7 @@ Each row tripped counts.
 (a). It gives one count whatever the order, as 0107 item 4 does for one sample over two
 thresholds. It needs ON8ST's word, since it amends an accepted decision.
 
-## Decision (proposed, (a))
+## Decision ((a); accepted)
 
 1. One input that cannot be read (above Table A3-2) is one trip in `TRIP_COUNT`, however many rows
    it makes act as tripped.
