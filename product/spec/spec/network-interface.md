@@ -2151,7 +2151,8 @@ relay of A3.9.
    [HIS] HIS 90 row KH1, his/next since 458f9882); until it is answered this item stands as written, and a change of
    its means or of its release of SEND would be a decision for ON8ST (0147).
 2. **Settle.** The radio MUST key only after the settle time `t_settle` has elapsed since the
-   last relay change; pending hardware (P-RF-2; HIS-07).
+   last relay change, counted from the command of the last relay commanded (as item 3a), the T/R
+   relay of item 4 included; pending hardware (P-RF-2; HIS-07).
 3. **Bounded wait** (0022 §23, §33, §37). A TX request whose 0→1 edge arrives while an
    RF-path change is pending, in progress or settling waits until the relays have settled
    (item 2), and then keys if the request is still asserted and every condition of A3.1a holds
@@ -2207,7 +2208,10 @@ relay of A3.9.
    (DUC-specific byte 13), RF. Where the key needs an RF-path change, these first steps (the bias
    and chain A leaving their safe levels, the T/R relay and the RX attenuator during TX to their TX
    position) may be commanded with the band relays, inside the one settle of items 2, 3 and 3a,
-   with no second settle; the key of A3.1a (B10.5a's key-on) is then the end of that settle, and a
+   with no second settle. That settle runs from the later of the band relay command and the T/R
+   relay command (item 2: the last relay commanded), whichever is written last; the bias settle
+   runs beside it from the bias write, and the step ends when the later of the two has ended, as
+   above (gate review 621 N1); the key of A3.1a (B10.5a's key-on) is then the end of that settle, and a
    request released before it gives the key up: the pins return to their safe levels in the order
    of an unkey, with no SEND and no RF (B10.5a "First element of a transmission"); a relay commanded
    inside that settle is commanded back only after its own settle, unless HIS-07 allows a relay to

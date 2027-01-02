@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- A3.9a items 2 and 4 (draft, held; gate review 621 N1): the settle runs from the command of the
+  last relay commanded; where item 4's first steps are commanded with the band relays inside the
+  one settle, it runs from the later of the band relay command and the T/R relay command, the bias
+  settle beside it from the bias write, the step ending with the later of the two.
 - A3.10 (DL1), the gate's statement after review 604: every span the fail-safe judges starts and
   ends inside one entry of the sample-ready handler, with no sleep (WFI or WFE) between, so a time
   base that stops in sleep cannot raise `dl1-cycle-counter`; verified by the image check and the
