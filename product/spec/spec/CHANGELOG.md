@@ -7,6 +7,10 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- Above Table A3-2 (editorial, for the gate's view; fw-m4's question on 0156, relayed by the
+  openg7250 session): `TRIP_COUNT` is per input, each trip counted by what its action does; a
+  second input that cannot be read while the radio is already unkeyed adds 0 by its `UNKEY` and 1
+  only through a fault entry of its own (0107 items 3 and 4).
 - A3.10 "Interrupt storms" new (0158): every interrupt source from outside
   the core (the sample-ready line, the CH394's INT#, any source on a vector they share) counts in
   the whole-entry count and is shed past the cap; under a storm, keyed or not, the safety timing

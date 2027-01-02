@@ -1592,7 +1592,10 @@ act as tripped, as one sample over two thresholds is (0107 item 4): it rises by 
 takes effect, and where the row "Sensor plausibility" enters the fault state with
 `SENSOR_IMPLAUSIBLE` for the same failed reader, that fault entry is the same trip and is not
 counted again, whichever unkeys first; unkeyed, the fault entry alone counts, once (0107 item 3,
-amended by 0156). A row whose input the hardware does not have is not judged, only where HIS-11 records
+amended by 0156). The count is per input, each trip counted by what its action does (0107 item
+3): a second input that cannot be read is a trip of its own, as a later sample is (0107 item 4),
+but while the radio is already unkeyed (by the first, whose input is still unreadable) its
+`UNKEY` ends no transmission and adds 0; it adds 1 only through a fault entry of its own (A3.5). A row whose input the hardware does not have is not judged, only where HIS-11 records
 the input as absent (the current row's "if any"); never as a build, a record field or a
 calibration set declares it, so that no build or set can turn a row off by declaring its input
 absent.
