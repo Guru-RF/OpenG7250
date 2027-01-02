@@ -227,6 +227,69 @@ def boot_wall_cap():
         return 1800.0
 
 
+def _gate_say(line):
+    """A row load gate line: to the descriptor G7250_ROW_LOAD_GATE_FD names (m1_smoke passes its own output), else
+    stderr; never raises."""
+    line = line.rstrip("\n") + "\n"
+    try:
+        fd = os.environ.get("G7250_ROW_LOAD_GATE_FD")
+        if fd:
+            os.write(int(fd), line.encode())
+            return
+    except (OSError, ValueError):
+        pass
+    try:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+def row_load_gate(tid, sleep=time.sleep, loadavg=os.getloadavg, clock=time.time):
+    """The row load gate (2027-01-02, the coordinator, after hds30: its runner self-check started at load 8.6 and ended
+    at 65, and its host-time rows failed there; gate 612 N1: no silent or unbounded wait). With G7250_ROW_LOAD_GATE=<n>
+    a row first waits, sampling every 60 s, while the 1- or 5-min load is at or above n; a line at the wait's start and
+    at its end. G7250_ROW_LOAD_GATE_CAP_S (default 43200) bounds one wait: at the cap the wait stops and the reason is
+    returned (the row and every later row an error with it). Without the variable, or with no load reading, no wait."""
+    g = os.environ.get("G7250_ROW_LOAD_GATE")
+    if not g:
+        return None
+    try:
+        g = float(g)
+        cap = float(os.environ.get("G7250_ROW_LOAD_GATE_CAP_S", "43200"))
+    except ValueError:
+        return "runner: row load gate: G7250_ROW_LOAD_GATE %r or its cap is no number" % g
+
+    def la():
+        try:
+            return tuple(loadavg())
+        except OSError:
+            return None
+
+    def fmt(x):
+        return "%.2f %.2f %.2f" % x[:3]
+
+    x = la()
+    if x is None or (x[0] < g and x[1] < g):
+        return None
+    t0 = clock()
+    _gate_say("  row gate %s: waits from %s, load %s, until the 1- and 5-min load are under %g (cap %d s)"
+              % (tid, time.strftime("%H:%M:%S"), fmt(x), g, cap))
+    while True:
+        sleep(60)
+        x = la()
+        waited = clock() - t0
+        if x is None or (x[0] < g and x[1] < g):
+            _gate_say("  row gate %s: runs from %s after %d s, load %s"
+                      % (tid, time.strftime("%H:%M:%S"), waited, fmt(x) if x else "none"))
+            return None
+        if waited >= cap:
+            why = ("runner: row load gate cap: the 1- or 5-min load stayed at or above %g for %d s before %s "
+                   "(load %s at %s); this row and the later ones not run" % (g, waited, tid, fmt(x), time.strftime("%H:%M:%S")))
+            _gate_say("  row gate %s: stops at the cap, %s" % (tid, why))
+            return why
+
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -665,6 +728,7 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
     run_notes = {BUS_FAULT_NOTE, CH394_ARP_NOTE}
     n_slow = 0
     shared = None
+    gate_stop = None          # the row load gate's reason once a wait reached its cap
 
     def skip(t, reason):
         results.append({"id": t["id"], "status": "skip", "reason": reason})
@@ -685,6 +749,11 @@ def run(pr, elf, tests_path, run_id, scope="v1.0", out_path=None, boot="standin"
             skip(t, "fixture:%s" % missing[0]); continue
         if not tbdir or not os.path.isdir(tbdir):
             results.append({"id": t["id"], "status": "error", "reason": "runner: no test-bench directory (testbench_dir)"})
+            continue
+        if gate_stop is None:
+            gate_stop = row_load_gate(t["id"])
+        if gate_stop is not None:
+            results.append({"id": t["id"], "status": "error", "reason": gate_stop})
             continue
         test_t0 = time.time()
         tdir = os.path.join(root, t["id"]) if not per_list else os.path.join(root, "list")

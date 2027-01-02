@@ -63,6 +63,16 @@ Per test (or once per list with `"boot": "per-list"`):
    runner offers all its needs; lane/mklist.py copies `also` from the bench's
    catalogue), a `scope` other than the one selected, or a `needs` fixture the
    runner does not offer (`fixture:<name>`).
+   The row load gate (since 2027-01-02): with `G7250_ROW_LOAD_GATE=<n>` a
+   row that is not skipped first waits, sampling every 60 s, while the 1- or
+   5-min host load is at or above n. Its wall time starts after the wait, and
+   a line at the wait's start and end goes to the descriptor in
+   `G7250_ROW_LOAD_GATE_FD` (else stderr). A wait is capped at
+   `G7250_ROW_LOAD_GATE_CAP_S` (default 43200 s host). At the cap the row and
+   every later row are `error` "runner: row load gate cap: ...", with the
+   value, the time waited and the load named. A shared boot keeps running
+   while a row waits. The gate only delays a row: its verdict is unchanged.
+   m1_smoke's runner self-check sets it to its step gate value.
 2. Boot the image on the Main platform with the generic models only (DMA,
    DMAMUX, USART2, ADC, MDMA, PA plant, GPIOE + FPGA at the his/80 rate, SPI6 +
    BDMA + DMAMUX2, CH394, IWDG + reset flags, PWR, DBGMCU, EEPROM and I2C

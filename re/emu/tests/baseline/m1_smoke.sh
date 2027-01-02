@@ -37,7 +37,20 @@ step() {
   [ "$step_open" = 1 ] && printf '  load at end %s %s\n' "$(date +%H:%M:%S)" "$(_load)"
   if [ -n "$STEP_GATE" ]; then
     t0=$(date +%H:%M:%S)
-    until _below "$STEP_GATE"; do sleep 60; done
+    if ! _below "$STEP_GATE"; then
+      # gate 612 N1: a line at the wait's start, and a cap (G7250_SMOKE_STEP_GATE_CAP_S, default 43200) that stops the
+      # smoke with the reason named
+      local cap="${G7250_SMOKE_STEP_GATE_CAP_S:-43200}" w=0
+      printf '  step gate: %s waits from %s, load %s, until the 1- and 5-min load are under %s (cap %s s)\n' "$h" "$t0" "$(_load)" "$STEP_GATE" "$cap"
+      until _below "$STEP_GATE"; do
+        if [ "$w" -ge "$cap" ]; then
+          printf '  FAIL step gate cap: the 1- or 5-min load stayed at or above %s for %s s before %s (load %s at %s); the smoke stops here\n' "$STEP_GATE" "$w" "$h" "$(_load)" "$(date +%H:%M:%S)"
+          echo "M1 smoke: FAILURES (step gate cap)"
+          exit 1
+        fi
+        sleep 60; w=$((w + 60))
+      done
+    fi
   fi
   echo "$h"
   if [ -n "$STEP_GATE" ]; then printf '  load at start %s %s (gate under %s from %s)\n' "$(date +%H:%M:%S)" "$(_load)" "$STEP_GATE" "$t0"
@@ -322,8 +335,10 @@ fi
 
 step "[7] product runner self-check (g7250-testlist, network bridge, fixtures; stand-in bench)"
 if command -v arm-none-eabi-gcc >/dev/null 2>&1 && [ -x "$RN" ]; then
-  if G7250_LOG_RING=0x2401E700 G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py .private/bench/net_test.elf \
-       tests/fakebench/runner-selfcheck.json --run-id smoke-runner >/dev/null 2>&1; then
+  # the row load gate (2027-01-02): with the step gate set, each row of the self-check waits under the same value, its
+  # wait lines to this output (descriptor 3)
+  if G7250_ROW_LOAD_GATE="$STEP_GATE" G7250_ROW_LOAD_GATE_FD=3 G7250_LOG_RING=0x2401E700 G7250_NO_FIXED_PORTS=1 G7250_TESTBENCH="$REPO/tests/fakebench" python3 harness/g7250emu/product_run.py .private/bench/net_test.elf \
+       tests/fakebench/runner-selfcheck.json --run-id smoke-runner 3>&1 >/dev/null 2>&1; then
     ok "runner self-check: all pass (host-only and missing-fixture tests skip)"
     python3 tests/baseline/conflict_record_check.py > "$CL" 2>&1 && ok "ip.conflict raises in the fixture log (t_us, already_set)" || { bad "ip.conflict raises in the fixture log"; keep; }
     python3 tests/baseline/sock_read_check.py > "$CL" 2>&1 && ok "sock.log reads in the fixture log (whole answers, WRITE and OPEN entries)" || { bad "sock.log reads in the fixture log"; keep; }
