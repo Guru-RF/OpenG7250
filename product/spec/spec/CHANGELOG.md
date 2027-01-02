@@ -21,7 +21,11 @@ Editorial:
   ahead"). Host note: arm, then stream from at least *N* + 2.5 ms before the key; keyed, catch up
   only within 0141's figures (about 0.25 ms a packet at 1 ms apart). T-B10-55 (second half),
   T-B10-58 and T-A3-81 state that set-up. No new id.
-- A3.9a items 2 and 4 (draft, held; gate review 621 N1): the settle runs from the command of the
+- B10.7 "DUC FIFO while unkeyed" (0157; fw-m4's question, relayed by the openg7250 session):
+  P-TIM-2 declares the FIFO the build holds while keyed (a larger keyed FIFO declares its size,
+  one of 20 packets declares 4800); a larger keyed capacity leaves the unkeyed 4800 samples and
+  25 ms unchanged.
+- A3.9a items 2 and 4 (gate review 621 N1): the settle runs from the command of the
   last relay commanded; where item 4's first steps are commanded with the band relays inside the
   one settle, it runs from the later of the band relay command and the T/R relay command, the bias
   settle beside it from the bias write, the step ending with the later of the two.
@@ -53,7 +57,7 @@ Editorial:
   fixture, keyed with DUC I&Q: RF off within 10 ms of the hold, reason 4 with `LIMIT_SENSOR` and
   `LIMIT_STATUS` bit 16 + 9 whichever unkeys first, the `SENSOR_IMPLAUSIBLE` fault, the next key
   refused, recovery only after a reset (A3.9a item 1b; above Table A3-2). One test id more (612).
-- A3.5 "Entry" and Table B8-3 code 19 (draft, held): the end of the firmware's network task, its
+- A3.5 "Entry" and Table B8-3 code 19: the end of the firmware's network task, its
   run returning, is an internal error under 0089 item 3, logged `net-task-ended` (`INTERNAL_ERROR`,
   class 2): TX blocked until a reset, so that a radio is never left able to key with no limits
   running (the gate's condition). No new code. The cause named informative (on fw-m4's design the
@@ -84,7 +88,7 @@ Editorial:
   losses in `rx_lost`, the rest of receive and management going on (was "RX going on"). A3.5
   "Entry" and Table B8-3 code 19 follow. T-A3-83 new (emulator), judging also that no processor
   reset comes while the time base stays stopped (no watchdog reset; `IDENTIFY` tag 17 unchanged).
-- A3.10 (DL1) and Table B8-3 code 19 (draft, held for the gate's review; the gate's choice (a)):
+- A3.10 (DL1) and Table B8-3 code 19 (the gate's choice (a)):
   a zero span in the firmware's timing of the sample-ready vector (its counter stopped) is a
   firmware consistency check under 0089 item 3: the fault state with `INTERNAL_ERROR` (code 19,
   class 2), logged and on the debug console as `dl1-cycle-counter`, counted in `fault_19`; TX

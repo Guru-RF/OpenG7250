@@ -4364,7 +4364,10 @@ and counted (`duc_fifo_drop`, Table M-6). The first sample transmitted at a key 
 old when the key comes, and a host that sends its I&Q with or shortly before its PTT edge has
 its first samples sent. While keyed the FIFO holds what the host sends up to its capacity,
 at least 4800 samples, as unkeyed (0157), the exact value pending hardware (P-TIM-2;
-HIS-18); a full FIFO discards whole packets (B11.7). Dropping old samples while unkeyed is
+HIS-18); a full FIFO discards whole packets (B11.7). P-TIM-2 declares the FIFO the build holds
+while keyed: a build with a larger keyed FIFO declares its size, and one that keeps 20 packets
+declares 4800. A larger keyed capacity leaves the unkeyed depth unchanged, at most 4800 samples and
+25 ms (0157). Dropping old samples while unkeyed is
 not an underflow (B10.5).
 
 B10.8 **Drive level.** High Priority byte 345 is honoured; mapping to power pending hardware (P-PWR-1; HIS-12);
