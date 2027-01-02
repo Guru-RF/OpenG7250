@@ -3972,8 +3972,7 @@ B10.5a **CWX and its key-down cap** (0022 §25, §36). With High Priority byte 5
 set, bit [1] (dot) and bit [2] (dash) are the paddle inputs of the radio's keyer, which forms
 the elements at the keyer speed and weight of DUC-specific bytes 9–10 ([P2] High Priority
 packet byte 5, p. 34; Annex X2, C19). Until a version of the spec specifies the DUC CW ramp,
-every image built for a radio refuses every CWX request, fail-closed (B10.5b item 4; 0155,
-proposed).
+every image built for a radio refuses every CWX request, fail-closed (B10.5b item 4; 0155).
 
 **Keyer mode for CWX** (0022 §82). Of the keyer bits of DUC-specific byte 5 ([P2] DUC specific
 packet byte 5), CWX uses iambic (bit [3]), mode B (bit [5], mode A if clear) and strict
@@ -4132,7 +4131,7 @@ G7250 reads the bit as follows, for KEY (hardware CW, B10.9) and for CWX (B10.5a
    keyed, the hang delay included, MUST be deferred (A3.9): the latest value is applied right after the
    unkey, before any new key, as for the other state fields of A3.9. So a transmission never
    changes between the two readings.
-4. **CWX refused until the DUC CW ramp is specified** (0155, proposed; gate review 539, choice
+4. **CWX refused until the DUC CW ramp is specified** (0155; gate review 539, choice
    (b)). The ramp of the keyer's CW waveform in the DUC (item 3; DUC-specific byte 17, Table B10-1)
    is not specified: its period is, its shape, level and place in the key sequence are not (open
    item, `analysis/r1.0-pr-checklist.md` section 5, "The DUC CW ramp"; HIS-12). Until a version of
@@ -4881,7 +4880,7 @@ identity present, checked in the key path (fw's `BoardRf::key` or its equivalent
 gate's DUC RF stays closed. Its keyed runs count for 0109 item 1, each named in
 `analysis/m4-evidence.md`, never for item 2. The Annex X3 tests that run "on the emulator, needs
 the TX path" run on it until a release build keys. It MAY pass CWX at B10.5b item 4's admission check, its one
-feature line there (0155, proposed). To make visible what it forms where the FPGA
+feature line there (0155). To make visible what it forms where the FPGA
 bus stays closed, the build MAY write the start and end of each CW element (B10.5a, B10.5b) to an
 emulator-only observation word, as for its other emulator observations. The write sits behind the
 same identity check as the key path and is never made with the identity absent, since on a radio

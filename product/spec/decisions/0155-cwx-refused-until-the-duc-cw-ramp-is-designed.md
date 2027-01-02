@@ -1,6 +1,6 @@
 # 0155 — CWX refused until the DUC CW ramp is designed
 
-- Status: proposed 2026-12-29, from the gate's view on the go (relayed by the openg7250 session):
+- Status: accepted (ON8ST, 2027-01-02, (b), relayed by the openg7250 session). Proposed 2026-12-29, from the gate's view on the go (relayed by the openg7250 session):
   CW is out of any keying go until the DUC CW ramp is designed and reviewed, spec first, then
   firmware, and is on the release path. Draft by this session; gate review 539 chose (b) and set
   the text's conditions (one admission check, the emulator builds' one feature line, a refusal row
@@ -15,6 +15,8 @@
   until a version of the spec specifies the DUC CW ramp, the emulator-only keying builds keeping
   CWX for their emulator evidence?
 
+
+Applied (2027-01-02, at acceptance): B10.5b item 4 and the pointers of the held draft (B10.5, the "Host CWX" row of B10.9, the emulator keying builds' feature line), T-B10-59; `spec/CHANGELOG.md` "Decisions:"; the decision lists (`product-handover.md`, `design-note.md`, the 1.2 version note, `analysis/r1.0-pr-checklist.md` section 1, the release notes section 2); the header's Status line.
 ## Context
 
 With CWX the radio's keyer forms the RF: the DUC gets the keyer's CW waveform, zero between the
@@ -47,7 +49,7 @@ use the radio's ramp.
 until the ramp; (b) keeps them as emulator evidence, at the cost of one feature line in the
 emulator builds, which never key a radio (0129).
 
-## Draft decision ((b), the gate's choice, gate review 539)
+## Decision ((b); accepted)
 
 B10.5b item 4: until a version of the spec specifies the DUC CW ramp, every image built for a
 radio MUST refuse every CWX request, with break-in set or clear: it is no key of A3.1a and forms no

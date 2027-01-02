@@ -564,8 +564,8 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0155 proposed 2026-12-29 (the gate's choice (b), gate review 539; waits on ON8ST's word), applied
-  in the held draft: B10.5b item 4: until a version of the
+- 0155 accepted by ON8ST on 2027-01-02: (b) (the gate's choice, gate review 539; proposed
+  2026-12-29). B10.5b item 4: until a version of the
   spec specifies the DUC CW ramp, every image built for a radio refuses every CWX request,
   fail-closed, with break-in set or clear: no key, no element, no RF-path relay, no SEND, no bias
   or drive, not latched; one admission check for every CWX request, the emulator-only keying
