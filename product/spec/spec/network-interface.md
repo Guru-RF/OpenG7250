@@ -4271,7 +4271,10 @@ Host note: at the key the lead comes only from the FIFO of "DUC FIFO while unkey
 only samples received since the arm ("DDC0 beside a DUC stream" item 3), at most 25 ms, and,
 unkeyed beside DDC0, only what the reads of port 1029 kept up with (item 2). A host that needs a
 lead of *N* ms at the key therefore arms, then streams its I&Q at the nominal rate from at least
-*N* + 2.5 ms before its PTT edge. Keyed at the nominal rate, the lead stays what it was at the key.
+*N* + 2.5 ms before its PTT edge. Item 2 sets no floor on the reads of port 1029 while unkeyed
+beside DDC0, so beside DDC0 this gives a lead of *N* ms at the key only as far as those reads keep
+up; packets they miss are dropped at the CH394, show in `gap_1029` and are missing from the lead.
+Keyed at the nominal rate, the lead stays what it was at the key.
 A host below the lead it needs catches up only by sending faster than the nominal mean within
 0141's figures ("DUC I&Q bursts": packets at least 1 ms apart, never more than two back to back):
 at 1 ms apart it gains about 0.25 ms a packet at 192 ksps (a packet holds 1.25 ms), so 5 ms takes
