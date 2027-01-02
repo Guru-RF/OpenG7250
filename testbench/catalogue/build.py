@@ -817,6 +817,8 @@ TIMEOUTS: dict[str, int] = {
     "T-A3-51": 60,  # the hang delay's window of 5.6 s (an unclamped 5000 ms measured, ek43), the keyed timeout half
     "T-A3-82": 3600,  # a3_82_runs cycles (default 100) per case and KEYED_TIMEOUT, each ended by a reset: emulated s
     "T-A3-85": 3600,  # a3_85_runs holds (default 100), each ended by a RESTART: emulated s
+    # (a) and (b) hold 10 s each, (c) two RESTARTs (up to 40 s each, ek32), (d) two 10 s holds under the duty load
+    "T-A3-83": 300,
     # group B on the emulator: each PA temperature step held up to 5 time constants (P-SEN-4 5 s) and power cycles
     "T-A3-31": 150, "T-B8-13": 360, "T-B8-14": 120,
     "T-A3-02": 900, "T-A3-12": 300, "T-A3-24": 300, "T-B8-16": 240,

@@ -5029,7 +5029,8 @@
    "tx_part": false,
    "notes": [
     "blocked until emu's fixture that stops the time base (CYCCNTENA cleared at a chosen time)"
-   ]
+   ],
+   "timeout_s": 300
   },
   {
    "id": "T-A3-84",
