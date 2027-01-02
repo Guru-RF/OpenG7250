@@ -7,6 +7,14 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
+- B10.7 "Lead of the DUC I&Q" new (draft, held; openg7250's item of 2027-01-02): the lead is the
+  samples held in the DUC FIFO, read out of port 1029 and not yet fed to the DUC; samples in the
+  socket or in transit are not part of it. A host's figure carries the socket's margin of two
+  packets, 2.5 ms (Table B2-2): a lead of *N* ms needs the host's I&Q at least *N* + 2.5 ms ahead,
+  so 7.5 ms for the 5 ms of item 1 (0145, 0148; B4.8 `ddc0_keyed_max`, D35 and T-B6-09 were "5 ms
+  ahead"). Host note: arm, then stream from at least *N* + 2.5 ms before the key; keyed, catch up
+  only within 0141's figures (about 0.25 ms a packet at 1 ms apart). T-B10-55 (second half),
+  T-B10-58 and T-A3-81 state that set-up. No new id.
 - A3.9a items 2 and 4 (draft, held; gate review 621 N1): the settle runs from the command of the
   last relay commanded; where item 4's first steps are commanded with the band relays inside the
   one settle, it runs from the later of the band relay command and the T/R relay command, the bias
