@@ -159,5 +159,5 @@
 | 0155 | 0155 — CWX refused until the DUC CW ramp is designed | 4 | 3 | network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4); network-interface: Transmit (B10) |  |
 | 0156 | 0156 — One trip for an input that cannot be read (0107 item 3 amended) | 2 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Management channel, ownership, safety (A1–A3) |  |
 | 0157 | 0157 — A floor for the DUC FIFO capacity while keyed (P-TIM-2) | 2 | 2 | network-interface: Annex P — Pending hardware parameters; network-interface: B10 Transmit (milestone M4) |  |
-| 0158 | 0158 — Interrupt storms: every outside source counted and shed, a thread-mode floor | 2 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Management channel, ownership, safety (A1–A3) | proposed, not applied |
+| 0158 | 0158 — Interrupt storms: every outside source counted and shed, a thread-mode floor | 2 | 2 | network-interface: A3 Safety behaviour visible on the network; network-interface: Management channel, ownership, safety (A1–A3) |  |
 

@@ -7,7 +7,7 @@ All dates 2026-11-19 unless stated. Decision numbers refer to `decisions/`.
 ## After 1.1 (from 2026-12-06; not a version)
 
 Editorial:
-- A3.10 "Interrupt storms" new (draft, held; 0158 proposed): every interrupt source from outside
+- A3.10 "Interrupt storms" new (0158): every interrupt source from outside
   the core (the sample-ready line, the CH394's INT#, any source on a vector they share) counts in
   the whole-entry count and is shed past the cap; under a storm, keyed or not, the safety timing
   and the independent watchdog's refresh keep their timing and the backstop never acts; a
@@ -578,9 +578,9 @@ Editorial:
   while a trial must confirm itself (fw-m2's note) (2026-12-06).
 
 Decisions:
-- 0158 proposed 2027-01-02 (fw-m4's storm guard; waits on ON8ST's word), applied in the held
-  draft: (1b) the thread-mode floor as a rule on the outcomes (option (1a): 250 µs of each 1 ms
-  slice); (4a) the same rule unkeyed (option (4b): the independent watchdog as the last resort);
+- 0158 accepted by ON8ST on 2027-01-02: (1b) and (4a) (fw-m4's storm guard; proposed the same
+  day). (1b) the thread-mode floor as a rule on the outcomes, not (1a)'s 250 µs of each 1 ms
+  slice; (4a) the same rule unkeyed, not (4b)'s independent watchdog as the last resort;
   item 2 an open question for the [CH394] datasheet. A3.10 "Interrupt storms"; T-A3-86; T-A3-13.
 - 0157 accepted by ON8ST on 2027-01-02: (a) (gap G2 of openg7250's item; proposed the same day).
   While keyed the DUC FIFO holds at least 4800 samples (25 ms at 192 ksps), the

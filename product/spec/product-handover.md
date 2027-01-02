@@ -216,11 +216,12 @@ on 2026-11-19, as recorded in `decisions/`.
 | 0155 | CWX refused until the DUC CW ramp is designed | accepted (2027-01-02, (b): every image built for a radio refuses every CWX request, fail-closed, until a spec version specifies the DUC CW ramp; the emulator-only keying builds may keep CWX as emulator evidence; T-B10-59) |
 | 0156 | One trip for an input that cannot be read (0107 item 3 amended) | accepted (2027-01-02, (a): one input that cannot be read is one trip in `TRIP_COUNT`; the `SENSOR_IMPLAUSIBLE` fault entry for the same reader is not counted again; 0107 item 3 amended) |
 | 0157 | A floor for the DUC FIFO capacity while keyed (P-TIM-2) | accepted (2027-01-02, (a): while keyed the DUC FIFO holds at least 4800 samples, 25 ms at 192 ksps, the unkeyed depth; P-TIM-2 at least 4800) |
+| 0158 | Interrupt storms: every outside source counted and shed, a thread-mode floor | accepted (2027-01-02, (1b) and (4a): every interrupt source from outside the core is counted and shed past the cap; under a storm, keyed or not, the safety timing and the watchdog refresh keep their timing; T-A3-86, the storm-at-floor run) |
 
-All numbers 0001–0157 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0157 between
-2026-12-06 and 2027-01-02 (0152 (b) decided conditionally on 2026-12-26, (b1) applied that day; 0153 (a) on 2026-12-27; 0154 (a) on 2026-12-28; 0155 (b) on 2027-01-02; 0156 (a) on 2027-01-02; 0157 (a) on 2027-01-02). Version 1.1 of the spec
+All numbers 0001–0158 are now in use; 0084–0121 are accepted (2026-12-05), 0122–0158 between
+2026-12-06 and 2027-01-02 (0152 (b) decided conditionally on 2026-12-26, (b1) applied that day; 0153 (a) on 2026-12-27; 0154 (a) on 2026-12-28; 0155 (b) on 2027-01-02; 0156 (a) on 2027-01-02; 0157 (a) on 2027-01-02; 0158 (1b) and (4a) on 2027-01-02). Version 1.1 of the spec
 (decisions 0001–0121) is tagged `spec-v1.1` (tag object `9fb579a` on `ebe02c9`, 2026-12-06, ON8ST's
-go); 0122–0157 are after 1.1, and a 1.2 tag holding them is decided for before the r1.0 PR, on
+go); 0122–0158 are after 1.1, and a 1.2 tag holding them is decided for before the r1.0 PR, on
 ON8ST's go (`analysis/spec-1.2-version-note-draft.md`).
 
 ## Open questions for ON8ST

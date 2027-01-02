@@ -1,6 +1,6 @@
 # 0158 — Interrupt storms: every outside source counted and shed, a thread-mode floor
 
-- Status: proposed 2027-01-02, from fw-m4's coming storm guard (the vector that serves the CH394's
+- Status: accepted (ON8ST, 2027-01-02, (1b) and (4a), relayed by the openg7250 session). Proposed 2027-01-02, from fw-m4's coming storm guard (the vector that serves the CH394's
   INT# took the whole core for 1.8 s in T-A3-13), relayed by the openg7250 session with a go for a
   held draft. Draft by this session. Recommendation: (1b) and (4a); item (2) is an open question.
   It adds a MUST to A3.10, so it needs ON8ST's word, put to ON8ST by the openg7250 session.
@@ -13,6 +13,8 @@
   past the cap, and is the thread-mode floor a figure (1a) or a rule on the outcomes (1b)? (4)
   unkeyed, does the same rule hold (4a), or is the independent watchdog the accepted bound (4b)?
 
+
+Applied (2027-01-02, at acceptance): A3.10 "Interrupt storms", T-A3-86, T-A3-13; `spec/CHANGELOG.md` "Decisions:"; the decision lists (`product-handover.md`, `design-note.md`, the 1.2 version note, `analysis/r1.0-pr-checklist.md` section 1, the release notes section 2); the header's Status line.
 ## Context
 
 A3.10 says the watchdog, the keyed timeout, limit actions and arm drops MUST meet their timing
@@ -104,7 +106,7 @@ answered, the spec does not say that a shed loses nothing.
 (1b) and (4a). The rule judges the safety timing that the share exists for. It holds in every
 state, and the run of item 3 is its judge.
 
-## Decision (proposed, (1b) and (4a))
+## Decision ((1b) and (4a); accepted)
 
 1. A3.10: every interrupt entry from a source outside the core (the sample-ready line, the
    CH394's INT#, and every other source served on a vector that either shares) counts in the
@@ -120,8 +122,7 @@ state, and the run of item 3 is its judge.
 
 ## Cost
 
-- Spec, in the held draft: A3.10, one paragraph "Interrupt storms"; T-A3-86 new (613 ids against
-  612 on spec/draft); T-A3-13 one pointer.
+- Spec: A3.10, one paragraph "Interrupt storms"; T-A3-86 new (one test id more); T-A3-13 one pointer.
 - Firmware: fw-m4's storm guard, the count and shed on every outside source, and the
   received-size check after a shed. Emulator: an edge-storm fixture on INT# and on the
   sample-ready line.
