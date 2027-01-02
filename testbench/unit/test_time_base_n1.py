@@ -35,6 +35,8 @@ class Rows(unittest.TestCase):
     def test_a3_82_second_figure(self):
         self.assertIn("step_tick_limits_us", n1.text("T-A3-82"))
         self.assertNotIn("step_tick_limits_us", n1.FW_N1_FIELDS)
+        self.assertIn("whole P2::tick_limits call", n1.text("T-A3-82"))
+        self.assertNotIn("limits-step call", n1.text("T-A3-82"))
 
     def test_no_marked_row_reads_an_n1_field(self):
         for t in MARKED:

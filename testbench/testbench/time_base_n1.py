@@ -22,7 +22,8 @@ LAG_NOTE = (f"{GATE}: this span is read on the image's clock across a WFI ({LAG}
 ROWS: dict[str, tuple[str, str | None]] = {
     "T-A3-82": ("(f) the keyed-timeout point from net.log's send of the last High Priority packet to rf.log's RF off; "
                 "(f) the tick gap from hw.pcgap; (a)-(e) PB14 and the reset from hw.trace", "step_tick_limits_us (the "
-                "longest limits-step call on the CYCCNT line), information"),
+                "longest whole P2::tick_limits call, of which limits_step is one part; the image's own figure), "
+                "information"),
     "T-B10-07": ("the unkey from net.log's last High Priority arrival (else hw.observe after the send) to rf.log's RF "
                  "off", None),
     "T-B10-16": ("the unkey from net.log's last High Priority arrival to rf.log's key 0 less t_rf_off", None),
